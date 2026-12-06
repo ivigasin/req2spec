@@ -1,0 +1,43 @@
+# Epic order payment: the agreed stories.
+
+[[entry]]
+id = 1
+type = "story"
+title = "Customers pay for an order once"
+description = "A customer pays for an open order and is charged the total once; a second payment is rejected."
+verify = "Pay an open order, then pay it again: one charge, the second payment rejected."
+covers = ["E01-REQ-01", "E01-REQ-02"]
+invariants = ["INV-1"]
+context = ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]
+after = []
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Customers cancel orders and get refunds"
+description = "A declined charge keeps the order open; a customer cancels an open order, or a paid one and is refunded."
+verify = "Decline a charge, cancel an open order, cancel a paid order: open, cancelled, refunded."
+covers = ["E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"]
+okrs = ["OKR-1"]
+invariants = ["INV-2"]
+context = ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Customers pay through the old checkout flow"
+description = "The earlier payment flow, replaced by story 1."
+verify = "Pay through the old checkout flow."
+covers = ["E01-REQ-01", "E01-REQ-02"]
+invariants = ["INV-1"]
+after = []
+hitl = false
+risk = "low"
+refine = true

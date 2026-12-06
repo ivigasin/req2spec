@@ -161,6 +161,7 @@ def test_trace_facts_replaced_each_run(task_repo):
 
 def test_assemble_without_scope_part(task_repo):
     (task_repo[1] / "spec-parts" / "01-scope.md").unlink()
+    spec_path(task_repo[1]).unlink()      # the shop fixture commits an assembled specification
     with pytest.raises(MissingPart):
         assemble(*task_repo[:2])
     assert not spec_path(task_repo[1]).exists()

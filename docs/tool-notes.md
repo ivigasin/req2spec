@@ -184,3 +184,101 @@ the epic-file `collect` (`conflicts: []`) and all five per-file comparisons
 The frontmatter of 00-requirements.md also carries `source_sha256`, as design spec 16.3 asks. It
 maps each source path to the SHA-256 of that file's bytes, in discovery order, and comes right
 after `sources`.
+
+## Story trace (`req2spec.py trace`, task 12)
+
+### Ticket semantics: mirrors BMAD v7.2.0 `tickets.py` (customer decision)
+
+The brief said leaf lists are added to the entry's, and that a leaf `status: dropped` always drops the story.
+The customer decided to mirror BMAD exactly instead. `r2s/trace.py` cites a `tickets.py` line for each copied rule:
+
+- **Leaf lists replace entry lists** (`load_folder` 407-412, `_override_str_list` 167-170).
+  - `covers` is replaced whenever the leaf has a `covers` list, even an empty one.
+  - `invariants` and `context` are replaced unless the leaf key is absent, null or `""`.
+- **`TR-COVERS-DRIFT {story id}`** is req2spec's own code. It mirrors BMAD's `covers_drift`
+  (2311-2315): the entry and the leaf both have `covers`, and the sorted lists differ. The detail is
+  `entry: …; leaf: …`.
+- **Dropped** means `state == "dropped"` (2292). The state is `tracker_status or STATE_OF[status]`:
+  - from the leaf (403);
+  - a joined plan overwrites it, again as `tracker_status or STATE_OF[plan status]` (455);
+  - so the plan's status wins over the leaf's, and a leaf `tracker_status` wins over both.
+- **Plans** are any `*.md` in `tickets/` that is not a leaf type and has a `ticket` key (367-370).
+  - `ticket` names the entry id, or else a leaf file stem (437-441).
+  - A plan that names nothing is skipped (442-446).
+- **Leaf stories with no `[[entry]]`** are tickets too (378-397). Their order is entries, then
+  unlisted leaves by id, then leaves without an id (423).
+- **Context paths** are compared after `_norm_ctx_path` (2248-2254).
+- **`X.n` resolves to `X`**: `SUB_ID_RE` (92) and `_resolve_declared_id` (2193-2199).
+
+Deviations:
+
+- **Unreadable input.** Where `tickets.py` refuses the tree (bad TOML or frontmatter, duplicate
+  ids, two plans for one ticket), `trace()` raises `TicketsError`. The CLI reports it as
+  `TR-BAD-TICKETS` (exit 1).
+- **Unknown statuses.** An unknown leaf status reads as not dropped; BMAD refuses it.
+- **No stories.** `TR-NO-TICKETS` is reported when the epic has no stories at all, that is, no
+  `[[entry]]` and no leaf files.
+
+### Fixture
+
+The shop epic now has:
+
+- `tickets/tickets.toml` with three `[[entry]]` tables;
+- leaf `story-cancel-and-refund.md` (story 2), with no list keys, so it keeps the entry's lists;
+- leaf `story-old-flow.md` (story 3), whose lists equal the entry's, so there is no drift;
+- `story-old-flow-plan.md` (`ticket: 3`, `status: dropped`).
+
+It also commits a fresh `assemble` output, `formal-spec-order-payment/formal-spec-order-payment.md`.
+Stories 1 and 2 list that file in `context`, and BMAD's `missing_context` (`_context_exists`,
+2257-2272) needs the file to exist. `test_committed_spec_is_current` keeps it in step with check 8.
+
+### Cross-check
+
+`uv run vendor/bmad-method/skills/method/bmod-method/scripts/tickets.py --project-root tests/fixtures/shop trace out/initiative-shop/tickets/epic-order-payment`, exit 0:
+
+```json
+{"folder": "epic-order-payment", "container_type": "epic", "declared_ids": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "parked_ids": [], "uncovered_ids": [], "dangling_covers": [], "dangling_invariants": [], "covers_drift": [], "declared_okrs": ["OKR-1"], "unmapped_okrs": [], "okr_coverage": {"OKR-1": {"requirements": ["E01-REQ-06"], "stories": ["1.2"], "claimed_by_stories": ["1.2"]}}, "declared_invariants": ["INV-1", "INV-2"], "missing_context": [], "plan_coverage": [], "clean": true, "refined": true}
+```
+
+What req2spec reads from the same fixture (`load_stories` and `binds`):
+
+```json
+{"stories": [{"id": "1", "dropped": false, "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-1"], "context": ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]}, {"id": "2", "dropped": false, "covers": ["E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "invariants": ["INV-2"], "context": ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]}, {"id": "3", "dropped": true, "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-1"], "context": []}]}
+{"bindings": {"E01-REQ-01": ["1"], "E01-REQ-03": ["2"], "E01-REQ-04": ["2"], "INV-1": ["1"], "INV-2": ["2"]}, "stories_without_spec_context": []}
+```
+
+In `tests/test_trace.py::test_clean`, with gate 3 approved, `trace` returns `[]`. The CLI prints
+`trace clean: 5 properties, 2 stories`.
+
+`tickets.py status` on the epic, exit 0. It lists story 3 as `"state": "dropped"`, and shows
+`"unadopted_runs": [{"path": "formal-spec-order-payment/formal-spec-order-payment.md", "template":
+"formal-spec", "status": "draft"}]` with `"companions": []`. That is the hand-over signal of design
+spec 16.5, and it stays until the epic's `companions:` names the file.
+
+**Variant tree** (scratch copy of the step-1 fixture):
+
+- `story-pay.md`: `id: 1`, `invariants: [INV-2]`, `context: [out/initiative-shop/prd-shop/prd-shop.md]`.
+- `story-cancel.md`: `id: 2`, `status: dropped`.
+- `story-cancel-plan.md`: `ticket: 2`, `status: in-progress`.
+
+BMAD `trace` is still `clean: true`, with the same JSON as above. BMAD `find` for tickets 1-3:
+
+```
+{"id": 1, "state": "backlog", "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-2"], "context": ["out/initiative-shop/prd-shop/prd-shop.md"]}
+{"id": 2, "state": "in-progress", "covers": ["E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "invariants": ["INV-2"], "context": ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]}
+{"id": 3, "state": "dropped", "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-1"], "context": []}
+```
+
+req2spec on the same tree:
+
+```json
+{"stories": [{"id": "1", "dropped": false, "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-2"], "context": ["out/initiative-shop/prd-shop/prd-shop.md"]}, {"id": "2", "dropped": false, "covers": ["E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "invariants": ["INV-2"], "context": ["out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"]}, {"id": "3", "dropped": true, "covers": ["E01-REQ-01", "E01-REQ-02"], "invariants": ["INV-1"], "context": []}]}
+{"bindings": {"E01-REQ-01": ["1"], "E01-REQ-03": ["2"], "E01-REQ-04": ["2"], "INV-1": [], "INV-2": ["1", "2"]}, "stories_without_spec_context": ["1"]}
+```
+
+For every ticket, the effective lists and the dropped flag are identical to BMAD's view.
+
+req2spec would report `TR-UNBOUND INV-1` and `TR-NO-CONTEXT 1` on this tree, while BMAD says
+clean. The two tools read the tickets the same way; they check different things. BMAD's `trace`
+does not require each invariant to be bound by a story, or the specification to be in `context`.
+Those are req2spec's own checks (design spec 16.1, 16.6). Both must be clean before a build starts.

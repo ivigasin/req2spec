@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from . import assemble, bmad_ids, documents, gate, journal, paths, state as st
+from . import assemble, bmad_ids, documents, gate, journal, paths, state as st, trace as tr
 from .checks import CHECKS
 from .errors import GateError, ToolError
 from .hashing import step_fingerprint
@@ -60,6 +61,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status")
     sub.add_parser("intake")
     sub.add_parser("assemble")
+    sub.add_parser("trace").add_argument("--json", action="store_true",
+                                         help="print the findings as a JSON list")
     for name in ("start", "check", "rollback"):
         sub.add_parser(name).add_argument("n", type=_step)
     for name in ("summary", "approve"):
@@ -199,6 +202,20 @@ def _assemble(repo: Path, task_dir: Path) -> int:
     return 0
 
 
+def _trace(repo: Path, task_dir: Path, findings: list, as_json: bool) -> int:
+    (task_dir / "story-binding.md").write_text(tr.render_binding(repo, task_dir, findings),
+                                               encoding="utf-8", newline="\n")
+    if as_json:
+        print(json.dumps([{"code": f.code, "subject": f.subject, "detail": f.detail} for f in findings]))
+    elif findings:
+        for f in findings:
+            print(tr.format_finding(f))
+    else:
+        n_props, n_stories = tr.summary_counts(repo, task_dir)
+        print(f"trace clean: {n_props} properties, {n_stories} stories")
+    return 1 if findings else 0
+
+
 def _check(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
     ss = state.steps[n]
     if ss.status is st.Status.NOT_STARTED:
@@ -243,10 +260,19 @@ def main(argv: list[str] | None = None) -> int:
     task_dir = paths.run_dir(container)
     if args.command == "init":
         return _init(repo, container, task_dir)
+    findings = None
+    if args.command == "trace":
+        # before _load: its refresh would hide which steps a stale state invalidates
+        try:
+            findings = tr.trace(repo, task_dir)
+        except tr.TicketsError as e:
+            findings = [tr.Finding("TR-BAD-TICKETS", container.name, str(e))]
     state = _load(task_dir, repo)
     if state is None:
         return 1
     try:
+        if findings is not None:
+            return _trace(repo, task_dir, findings, args.json)
         return _dispatch(args, repo, task_dir, state)
     finally:
         gate.sync_status(repo, state.task, state, task_dir)

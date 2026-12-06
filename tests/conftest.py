@@ -123,7 +123,13 @@ def cli(project, capsys):
 
 
 @pytest.fixture
-def gated(tmp_path, monkeypatch, capsys, passing):
+def gated_registry():
+    """The registry file `gated` copies into its project; test modules may override this fixture."""
+    return ROOT / "tests" / "fixtures" / "registry" / "properties.yaml"
+
+
+@pytest.fixture
+def gated(tmp_path, monkeypatch, capsys, passing, gated_registry):
     """A signed git repo that is also the project root, with steps 0-3 verified through the CLI."""
     import types
 
@@ -138,8 +144,7 @@ def gated(tmp_path, monkeypatch, capsys, passing):
     container.mkdir(parents=True)
     reg = repo / "out" / "req2spec-registry"
     reg.mkdir(parents=True)
-    shutil.copyfile(ROOT / "tests" / "fixtures" / "registry" / "properties.yaml",
-                    reg / "properties.yaml")
+    shutil.copyfile(gated_registry, reg / "properties.yaml")
     epic = container / "epic-order-payment.md"
     epic.write_text("# Epic\n\n- **INV-1 — Once:** The system shall charge once.\n")
     helper = CliHelper(repo, container, capsys)

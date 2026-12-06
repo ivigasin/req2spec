@@ -48,7 +48,16 @@ def test_s8_stale(task_repo):
 
 
 @pytest.mark.tool
+def test_committed_spec_is_current(task_repo):
+    """The shop fixture commits a fresh `assemble` output (BMAD's trace checks story context paths exist)."""
+    r = check8(*task_repo[:2])
+    assert r.ok, r.errors
+
+
+@pytest.mark.tool
 def test_s8_stale_when_missing(task_repo):
+    from r2s.paths import spec_path
+    spec_path(task_repo[1]).unlink()
     assert "S8-STALE" in codes(check8(*task_repo[:2]))
 
 
