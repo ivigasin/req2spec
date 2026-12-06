@@ -1,0 +1,28 @@
+[module]
+role = "Formal specification of one settled PRD container (epic, or initiative without epics): properties, module boundaries and state machines checked by Z3, Alloy 6 and Datalog, behind three signed architect gates."
+not_for = "Writing or coaching a PRD (bmad-agent-pm), slicing stories (bmad-agent-po), architecture documents (bmad-agent-architect), or code."
+rules = [
+  "One req2spec task per container; files go to <container>/formal-spec-<slug>/ and the registry to {output_folder}/req2spec-registry/.",
+  "req2spec never edits a PRD, a ticket or tickets.toml; missing ids go to upstream-changes.md for John or Sofia.",
+  "Only the architect approves a gate, with a signed git tag; the agent never runs approve.",
+]
+
+[[routes]]
+kind = "state"
+when = "A PRD or epic PRD is settled and no formal-spec-* exists in the container"
+recommend = "req2spec"
+why = "Finds gaps and contradictions in the requirements before architecture and stories."
+topic = "req2spec/req2spec"
+
+[[routes]]
+kind = "state"
+when = "Stories are sliced for a container whose formal-spec-* is approved"
+recommend = "req2spec-trace"
+why = "Checks every property is bound to a live story that lists the specification in context."
+topic = "req2spec/req2spec"
+
+[[slots]]
+module = "method"
+when = "PRD settled, before architecture (arch-spine, arch-epic) and before slicing stories"
+recommend = "req2spec"
+why = "Winston and Sofia then work from checked properties and binding module boundaries."

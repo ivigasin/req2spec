@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 5: writes the state machines and the Alloy 6 model with an assertion, check, witness and negative model per property."
+when = "The req2spec orchestrator reaches step 5, or step 6 sent the task back to change a state machine"
+not_when = "Called directly without the req2spec orchestrator"
+writes = "formal-spec-<slug>/05-automata.md, formal-spec-<slug>/model/*.als, formal-spec-<slug>/model/negative/*.als"

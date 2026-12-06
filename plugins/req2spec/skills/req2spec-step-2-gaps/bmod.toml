@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 2: asks the architect the eight gap questions per command and records the answers as assumptions."
+when = "The req2spec orchestrator reaches step 2, or step 6 accepted a counterexample as an assumption"
+not_when = "Questions for the PM (gaps are answered by the architect)"
+writes = "formal-spec-<slug>/02-assumptions.md"

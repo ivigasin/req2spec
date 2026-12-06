@@ -356,3 +356,66 @@ req2spec would report `TR-UNBOUND INV-1` and `TR-NO-CONTEXT 1` on this tree, whi
 clean. The two tools read the tickets the same way; they check different things. BMAD's `trace`
 does not require each invariant to be bound by a story, or the specification to be in `context`.
 Those are req2spec's own checks (design spec 16.1, 16.6). Both must be clean before a build starts.
+
+## BMAD module record (task 13)
+
+### Validator
+
+BMAD v7.2.0 (`c978bf8`) ships `skills/core-tools/bmad/scripts/validate_manifests.py`. Its usage
+block: `uv run skills/core-tools/bmad/scripts/validate_manifests.py [--project-root <path>]`. It
+reads `<project root>/skills/`, so it is pointed at the plugin folder, whose `skills/` holds ours:
+
+```
+uv run vendor/bmad-method/skills/core-tools/bmad/scripts/validate_manifests.py --project-root plugins/req2spec
+```
+
+Exit 1. Output (full):
+
+```
+bmod file validation failed (1):
+  skills/req2spec/bmod.toml: [skill.help].after names 'bmad-agent-pm', which this repository does not ship
+```
+
+`skill_help_problems` (validate_manifests.py) requires every `[skill.help].after` name to be a skill
+of the repository being checked. The brief and design spec 16.7 mandate
+`after = ["bmad-agent-pm"]` on the orchestrator; `bmad-agent-pm` ships in BMAD's method module, not
+here. The runtime does not object: `knowledge.py` (lines 692-705, 1281-1282) only renders the names
+as `after: bmad-agent-pm` in the help index. Task 13 reported BLOCKED on it.
+
+**Customer decision: drop `after`.** `req2spec/bmod.toml` has no `after`. The "run after the
+PM" ordering lives in two places instead: the `[[slots]]` entry of `help/routing.toml` (`PRD
+settled, before architecture`) and the text of the `req2spec` skill. Re-run of the same command,
+exit 0:
+
+```
+bmod files valid: 11 skills, 1 module records, 1 knowledge documents.
+```
+
+With that one line removed, as a probe only (the line was put back):
+
+```
+bmod files valid: 11 skills, 1 module records, 1 knowledge documents.
+```
+
+So nothing else in the record, the member manifests, `help/routing.toml` or `help/req2spec.md` is
+rejected, and the runtime checks (`setup.discover_installation`, `read_module_scripts`,
+`knowledge.collect`, `build_index`, the digest budget), which run only on a tree with no other
+problem, pass too.
+
+### Comparison with TEA (`bmad-code-org/bmad-plugins`, `plugins/tea/skills/`)
+
+- `bmod-tea/bmod.toml`: `update_source = "plugin:bmad-tea"`, `skills` lists the members,
+  `required_skills = [{ skill = "bmad", version = "7.0.2", source = "plugin:bmad-core-tools" }]`,
+  both install messages present, `[bmod.config_defaults]`. Ours has the same shape.
+- TEA members (`bmad-tea`, `bmad-tea-trace`, `bmad-tea-test-design`) carry only
+  `[skill]` `bmod` and `source`, with no `[skill.help]`, so TEA never meets the `after` rule.
+
+### Scripts and bytecode
+
+`scripts` in `bmod-req2spec/bmod.toml` lists every file under `scripts/`, sorted;
+`tests/test_manifests.py::test_every_script_is_declared_and_exists` fails when the list and the tree
+differ. Bytecode is never written there: the entry script `req2spec.py` sets
+`sys.dont_write_bytecode = True` before importing `r2s` (covers installed copies and subprocess
+runs), and `tests/conftest.py` sets `sys.dont_write_bytecode = True` and
+`PYTHONDONTWRITEBYTECODE=1` before any test imports `r2s`.
+`test_no_generated_files_under_scripts` guards it.

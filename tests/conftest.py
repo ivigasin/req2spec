@@ -1,8 +1,14 @@
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
+
+# No bytecode under plugins/.../scripts/: every file there must be declared in bmod.toml.
+# Set before any r2s import, and in the environment for subprocesses the tests start.
+sys.dont_write_bytecode = True
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 ROOT = Path(__file__).resolve().parent.parent
 

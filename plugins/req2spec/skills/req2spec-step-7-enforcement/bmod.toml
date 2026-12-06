@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 7: assigns each property its enforcement mechanism, rigor levels L1-L4 and checks."
+when = "The req2spec orchestrator reaches step 7"
+not_when = "Called directly without the req2spec orchestrator"
+writes = "registry enforced_by, levels and checks"

@@ -1,0 +1,78 @@
+[bmod]
+code = "req2spec"
+version = "0.1.0"
+update_source = "plugin:req2spec"
+skills = [
+  "req2spec",
+  "req2spec-step-0-intake",
+  "req2spec-step-1-glossary",
+  "req2spec-step-2-gaps",
+  "req2spec-step-3-properties",
+  "req2spec-step-4-boundaries",
+  "req2spec-step-5-automata",
+  "req2spec-step-6-verification",
+  "req2spec-step-7-enforcement",
+  "req2spec-step-8-assembly",
+  "req2spec-trace",
+]
+required_skills = [
+  { skill = "bmad", version = "7.2.0", source = "plugin:bmad-core-tools" },
+  { skill = "bmad-agent-po", source = "plugin:bmad-method" },
+]
+# Every file under scripts/, sorted. A file not listed here is not installed;
+# tests/test_manifests.py fails when this list and the tree differ.
+scripts = [
+  "scripts/r2s/__init__.py",
+  "scripts/r2s/assemble.py",
+  "scripts/r2s/bmad_ids.py",
+  "scripts/r2s/boundaries.py",
+  "scripts/r2s/checks/__init__.py",
+  "scripts/r2s/checks/step0.py",
+  "scripts/r2s/checks/step1.py",
+  "scripts/r2s/checks/step2.py",
+  "scripts/r2s/checks/step3.py",
+  "scripts/r2s/checks/step4.py",
+  "scripts/r2s/checks/step5.py",
+  "scripts/r2s/checks/step6.py",
+  "scripts/r2s/checks/step7.py",
+  "scripts/r2s/checks/step8.py",
+  "scripts/r2s/cli.py",
+  "scripts/r2s/datalog/crosscutting.dl",
+  "scripts/r2s/datalog/traceability.dl",
+  "scripts/r2s/documents.py",
+  "scripts/r2s/errors.py",
+  "scripts/r2s/fm.py",
+  "scripts/r2s/gate.py",
+  "scripts/r2s/hashing.py",
+  "scripts/r2s/journal.py",
+  "scripts/r2s/paths.py",
+  "scripts/r2s/registry.py",
+  "scripts/r2s/state.py",
+  "scripts/r2s/tools/__init__.py",
+  "scripts/r2s/tools/alloy.py",
+  "scripts/r2s/tools/souffle.py",
+  "scripts/r2s/tools/z3check.py",
+  "scripts/r2s/trace.py",
+  "scripts/req2spec.py",
+]
+pre_install_message = ""
+post_install_message = '''
+req2spec turns a settled PRD into a checked formal specification before architecture: nine steps, three architect gates, Z3, Alloy 6 and Datalog checks.
+
+It needs Java 17+, the Alloy 6 jar and Soufflé; start with the `req2spec` skill after a PRD is settled.
+
+Before gate 1 the architect runs `git config --global req2spec.trustedKey <SHA256 fingerprint>` once, and commits `.req2spec/allowed_signers` in a commit signed by that key.
+'''
+
+[[bmod.config_questions]]
+key = "alloy_jar"
+prompt = "Path to the Alloy 6 jar (org.alloytools.alloy.dist.jar)."
+default = "{project-root}/_bmad/req2spec/vendor/alloy.jar"
+
+[[bmod.config_questions]]
+key = "souffle"
+prompt = "Soufflé executable (name on PATH or full path)."
+default = "souffle"
+
+[bmod.config_defaults]
+registry_dir = "{output_folder}/req2spec-registry"

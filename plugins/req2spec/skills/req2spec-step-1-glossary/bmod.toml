@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 1: writes the glossary, linking every requirement id to a domain term."
+when = "The req2spec orchestrator reaches step 1"
+not_when = "Called directly without the req2spec orchestrator"
+writes = "formal-spec-<slug>/01-glossary.md"

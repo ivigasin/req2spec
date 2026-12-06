@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 3: writes the task's properties into the registry, in words and as Alloy or Z3 formulas; gate 1 follows."
+when = "The req2spec orchestrator reaches step 3"
+not_when = "Called directly without the req2spec orchestrator"
+writes = "{output_folder}/req2spec-registry/properties.yaml, formal-spec-<slug>/upstream-changes.md (optional)"

@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Step 4: fills footprints, proposes 2-3 module variants with their cross-cutting properties; gate 2 follows."
+when = "The req2spec orchestrator reaches step 4"
+not_when = "Called directly without the req2spec orchestrator"
+writes = "formal-spec-<slug>/04-boundaries.md, formal-spec-<slug>/boundaries.yaml, registry footprint and owner_module"

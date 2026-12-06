@@ -1,0 +1,10 @@
+[skill]
+bmod = "bmod-req2spec"
+source = "plugin:req2spec"
+
+[skill.help]
+phase = "plan"
+summary = "Orchestrator: finds the container, reads the req2spec task state and loads the next step skill; stops at the three architect gates."
+when = "A PRD or epic PRD is settled and the architect wants a checked formal specification before architecture and stories"
+not_when = "The PRD is still being written (bmad-agent-pm); a single bounded story (bmad-build)"
+writes = "<container>/formal-spec-<slug>/state.json (through init), _bmad/custom/bmad-agent-architect.toml (one principle, with consent)"

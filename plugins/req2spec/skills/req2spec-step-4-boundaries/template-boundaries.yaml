@@ -1,0 +1,12 @@
+variants:
+  - name: A
+    modules:
+      orders: [order.status, payment.charge, charge.declined]
+      payments: [payment.refund]
+  - name: B
+    modules:
+      orders: [order.status, payment.charge, charge.declined, payment.refund]
+      shipping: [shipment.status]
+chosen: A
+crosscutting_mechanisms:
+  E01-REQ-04: saga
