@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""req2spec guard: Claude Code PreToolUse hook (design spec section 10, second layer; 16.7).
+
+Reads the hook JSON from stdin (`tool_name`, `tool_input`, optional `cwd`). To deny, prints
+
+    {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                            "permissionDecisionReason": "req2spec: <reason>"}}
+
+and exits 0. To allow, prints nothing and exits 0. Unreadable input, or any error in the guard
+itself, is a deny. Standard library only.
+
+What it stops: the agent approving a gate, signing anything, writing a file the gatekeeper owns,
+and touching the gate's trust root (the account's git config, grafts, shallow, replace refs).
+It is a speed bump against an agent in the same OS account, not a sandbox: an agent that writes
+a script with an innocent name and runs it is not stopped. docs/tool-notes.md lists the residual
+risk.
+"""
+from __future__ import annotations
+
+import json
+import os
+import posixpath
+import re
+import sys
+
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def _emit_deny(reason: str) -> None:
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": f"req2spec: {reason}",
+    }}))
+
+
+# --- files -----------------------------------------------------------------
+# Run-dir files the gatekeeper writes (r2s/state.py, journal.py, gate.py, cli.py, assemble.py,
+# checks/step6.py); the agent writes everything else in the run dir, model/ included.
+
+GATEKEEPER = "is written only by the req2spec gatekeeper; run its command instead"
+TRUST = "is part of the req2spec gate trust root; only the architect changes it, outside the agent"
+
+PATH_RULES = [
+    (re.compile(r"/formal-spec-[^/]+/(state\.json|journal\.log|00-requirements\.md"
+                r"|06-verification\.md|story-binding\.md)$"), GATEKEEPER),
+    (re.compile(r"/formal-spec-[^/]+/\.gate-[^/]*\.snapshot\.json$"), GATEKEEPER),
+    (re.compile(r"/formal-spec-([^/]+)/formal-spec-\1\.md$"),
+     "the specification file is assembled by `req2spec.py assemble`; edit spec-parts/ instead"),
+    (re.compile(r"/req2spec-registry/facts/"), GATEKEEPER),
+    (re.compile(r"/\.req2spec/allowed_signers$"), TRUST),
+    (re.compile(r"/\.gitconfig$"), TRUST),
+    (re.compile(r"/\.config/git/config$"), TRUST),
+    (re.compile(r"/\.git/(.+/)?config(\.worktree)?$"), TRUST),
+    (re.compile(r"/\.git/info/grafts$"), TRUST),
+    (re.compile(r"/\.git/shallow$"), TRUST),
+    (re.compile(r"/\.git/refs/replace(/|$)"), TRUST),
+    (re.compile(r"/\.claude/plugins/"), "installed Claude Code plugins (the req2spec guard among them) are not edited by the agent"),
+]
+SETTINGS_RE = re.compile(r"/\.claude/settings(\.local)?\.json$")
+
+
+def _norm_path(raw: str, cwd: str | None) -> list[str]:
+    p = os.path.expanduser(raw.replace("\\", "/"))
+    if not p.startswith("/"):
+        p = posixpath.join(cwd, p) if cwd and cwd.startswith("/") else "/" + p
+    p = posixpath.normpath(p)
+    out = [p.lower()]
+    try:
+        out.append(os.path.realpath(p).replace("\\", "/").lower())
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _path_reason(raw: str, cwd: str | None) -> str | None:
+    for p in _norm_path(raw, cwd):
+        for rx, why in PATH_RULES:
+            if rx.search(p):
+                return f"{raw} {why}"
+    return None
+
+
+def _edit_texts(inp: dict) -> str:
+    parts = [inp.get(k) for k in ("content", "old_string", "new_string", "new_source")]
+    for e in inp.get("edits") or []:
+        if isinstance(e, dict):
+            parts += [e.get("old_string"), e.get("new_string")]
+    return " ".join(str(x) for x in parts if x is not None).lower()
+
+
+def decide_edit(inp: dict, cwd: str | None) -> str | None:
+    raw = inp.get("file_path", inp.get("notebook_path"))
+    if not isinstance(raw, str) or not raw.strip():
+        return "file tool call without a file path"
+    why = _path_reason(raw, cwd)
+    if why:
+        return why
+    if any(SETTINGS_RE.search(p) for p in _norm_path(raw, cwd)):
+        text = _edit_texts(inp)
+        if "hook" in text or "req2spec" in text:
+            return f"{raw}: changing hooks or the req2spec plugin in Claude Code settings is for the user, not the agent"
+    if SCRIPT_RE.search(raw.lower()):
+        new = [inp.get("content"), inp.get("new_string")]
+        new += [e.get("new_string") for e in inp.get("edits") or [] if isinstance(e, dict)]
+        for text in new:
+            if isinstance(text, str) and text.strip():
+                why = decide_bash(text, cwd)
+                if why:
+                    return f"{raw} would run what the guard refuses in Bash: {why}"
+    return None
+
+
+# shell scripts and make/just recipes: their new text is checked like a Bash command
+SCRIPT_RE = re.compile(r"(\.(sh|bash|zsh|ksh|fish|command|mk)|(^|/)(gnu)?makefile|(^|/)justfile)$")
+
+
+# --- shell -----------------------------------------------------------------
+
+SEP_RE = re.compile(r"&&|\|\||[;&|\n]")
+META_RE = re.compile(r"[;&|<>`\n]|\$\(")
+# write-ish: redirection, in-place editors, file movers, git commands that rewrite the work tree,
+# and any interpreter (which can write anything)
+WRITE_RE = re.compile(
+    r">|\btee\b|\bsed\b[^;&|]*\s-[a-z]*i|\b(cp|mv|rm|rmdir|ln|install|rsync|dd|truncate|touch"
+    r"|chmod|chown|chflags|xattr|patch|unlink|rename|ed|ex|vi|vim|nvim|nano|emacs|perl|ruby|node"
+    r"|deno|bun|osascript|php|lua|tclsh|python[0-9.]*)\b"
+    r"|\bgit\b[^;&|]*\b(checkout|restore|reset|stash|apply|am|mv|rm|clean|pull|merge|rebase)\b"
+    r"|\bwrite|\bopen\b|\s-delete\b|\s-exec(dir)?\b")
+NULL_REDIRECT_RE = re.compile(r"\d*>&\d|\d*>\s*/dev/null")
+
+GIT_OPT_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                    "--super-prefix", "--exec-path", "--attr-source"}
+SENSITIVE_KEY_RE = re.compile(r"sign|gpg|req2spec|trustedkey|alias\.")
+CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "get", "list",
+               "--show-origin", "--show-scope", "--get-color", "--get-colorbool"}
+FORBIDDEN_GIT = {"replace": "git replace changes what history the gate sees",
+                 "update-ref": "git update-ref can rewrite refs the gate reads",
+                 "filter-branch": "history rewriting is not done by the agent",
+                 "filter-repo": "history rewriting is not done by the agent",
+                 "commit-graph": "git commit-graph is not run by the agent"}
+
+
+def _normalise(cmd: str) -> str:
+    s = cmd.replace("\\\r\n", "").replace("\\\n", "")
+    s = re.sub(r"[\"'\\]", "", s)            # quotes and escapes only split words; drop them
+    s = re.sub(r"[`(){}]", " ", s)            # subshells and brace groups: scan their content too
+    return s
+
+
+def _long_prefix(arg: str, option: str, shortest: int) -> bool:
+    """git accepts any unambiguous prefix of a long option (`--sig` for `--sign`)."""
+    name = arg.split("=", 1)[0]
+    return len(name) >= shortest and option.startswith(name)
+
+
+def _tag_sign_flag(a: str) -> bool:
+    return (_long_prefix(a, "--sign", 4) or _long_prefix(a, "--local-user", 4)
+            or (a.startswith("-u") and not a.startswith("--"))
+            or bool(re.fullmatch(r"-[A-Za-z]+", a) and ("s" in a or "u" in a)))
+
+
+def _git_reasons(tokens: list[str]) -> str | None:
+    if "tag" in tokens and any(_tag_sign_flag(t) for t in tokens) and \
+            any(t.startswith("$") or "git" in t.lower() for t in tokens):
+        return "signing a tag is the architect's approval; the agent never signs"
+    for k, tok in enumerate(tokens):
+        if posixpath.basename(tok) != "git":
+            continue
+        i, cfg = k + 1, []
+        while i < len(tokens) and tokens[i].startswith("-"):
+            t = tokens[i]
+            if t in GIT_OPT_WITH_ARG:
+                if t in ("-c", "--config-env") and i + 1 < len(tokens):
+                    cfg.append(tokens[i + 1])
+                i += 2
+                continue
+            if t.startswith(("--config-env=", "-c")):
+                cfg.append(t.split("=", 1)[-1] if t.startswith("--") else t[2:])
+            i += 1
+        if any(SENSITIVE_KEY_RE.search(c.lower()) for c in cfg):
+            return "git -c with a signing, alias or req2spec key is not run by the agent"
+        if i >= len(tokens):
+            continue
+        sub, args = tokens[i].lower(), tokens[i + 1:]
+        low = [a.lower() for a in args]
+        if sub == "tag" and any(_tag_sign_flag(a) for a in args):
+            return "signing a tag is the architect's approval; the agent never signs"
+        if sub in ("commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull"):
+            for a in args:
+                if _long_prefix(a, "--gpg-sign", 4) or (a.startswith("-") and not a.startswith("--") and "S" in a):
+                    return "the agent does not sign commits"
+        if sub == "config":
+            if any(SENSITIVE_KEY_RE.search(a) for a in low):
+                return "git config of signing, alias or req2spec keys is not changed by the agent"
+            reading = any(a in CONFIG_READ or a.startswith("--get") for a in low)
+            if not reading and any(a in ("--global", "--system") for a in low):
+                return "the account's git config holds the gate trust root; the agent does not write it"
+            for j, a in enumerate(low):
+                target = a.split("=", 1)[1] if a.startswith("--file=") else (
+                    low[j + 1] if a in ("-f", "--file") and j + 1 < len(low) else "")
+                if not reading and (target.endswith(".gitconfig") or target.endswith(".config/git/config")):
+                    return "the account's git config holds the gate trust root; the agent does not write it"
+        if sub in FORBIDDEN_GIT:
+            return FORBIDDEN_GIT[sub]
+        if sub == "update-index" and any(a in ("--skip-worktree", "--assume-unchanged") for a in low):
+            return "hiding changes from git is not done by the agent"
+        if sub in ("checkout", "switch") and "--orphan" in low:
+            return "orphan branches are not created by the agent"
+    return None
+
+
+def _exempt(cmd: str, low: str) -> bool:
+    """The brief's read-only allowances; never for a chained, piped or redirected command."""
+    if META_RE.search(cmd):
+        return False
+    s = low.strip()
+    return (s.startswith("uv run") and "req2spec.py" in s) or \
+        s.startswith(("git status", "git diff", "git log"))
+
+
+def decide_bash(cmd: str, cwd: str | None) -> str | None:
+    norm = _normalise(cmd)
+    low = re.sub(r"[ \t]+", " ", norm.lower()).strip()
+    in_task = bool(cwd and "/formal-spec-" in cwd.lower())
+
+    if re.search(r"\bapprove\b", low) and re.search(r"req2spec|\br2s\b", low):
+        return "only a human approves a gate (`req2spec.py approve` is run by the architect)"
+    if "trustedkey" in low:
+        return "req2spec.trustedKey is the gate trust root; only the architect sets it"
+    if re.search(r"\.git/shallow|\bgrafts\b|refs/replace", low):
+        return "grafts, shallow and replace refs change the history the gate verifies"
+    if re.search(r"git_config_(count|key|value|parameters)", low):
+        return "GIT_CONFIG_* variables inject git config; not used by the agent"
+    if "disableallhooks" in low or "req2spec_guard" in low or \
+            re.search(r"\bclaude\s+plugins?\b.*\b(disable|uninstall|remove|rm)\b", low):
+        return "the req2spec guard is not switched off by the agent"
+
+    for seg in SEP_RE.split(norm):
+        tokens = seg.split()
+        if re.search(r"req2spec\.py|\br2s\b|_bmad/", seg.lower()) and \
+                re.search(r"[$*?\[]|\beval\b|\bxargs\b|\bparallel\b", seg):
+            return "req2spec commands are run with literal arguments, never built by the shell"
+        why = _git_reasons(tokens)
+        if why:
+            return why
+        if any(posixpath.basename(t) == "ssh-keygen" for t in tokens) and re.search(r"-y\s*sign\b", seg.lower()):
+            return "ssh-keygen -Y sign is the architect's signature; the agent never signs"
+
+    writes = bool(WRITE_RE.search(NULL_REDIRECT_RE.sub(" ", low)))
+    if writes and re.search(r"\.gitconfig|/git/config|\.git/config", low):
+        return "the account's git config holds the gate trust root; the agent does not write it"
+    if writes and re.search(r"\.claude/plugins|\.claude/settings|settings\.local\.json", low):
+        return "Claude Code plugins and settings are not changed by the agent through the shell"
+
+    if _exempt(cmd, low):
+        return None
+    if "allowed_signers" in low:
+        return ".req2spec/allowed_signers is the gate trust root; only the architect changes it"
+    owned = re.search(r"state\.json|journal\.log|\.snapshot\.json", low)
+    if owned and ("formal-spec-" in low or in_task or writes):
+        return f"{owned.group(0)} {GATEKEEPER}"
+    if writes:
+        if re.search(r"00-requirements\.md|06-verification\.md|story-binding\.md"
+                     r"|formal-spec-[^\s/]+\.md|req2spec-registry/facts", low):
+            return f"that file {GATEKEEPER}"
+        if re.search(r"formal-spec-[^\s/]+/?(\s|$)", low):
+            return "a formal-spec run folder holds gatekeeper files; the agent does not move, delete or restore it as a whole"
+    return None
+
+
+def decide(data) -> str | None:
+    if not isinstance(data, dict):
+        return "unreadable hook input"
+    tool, inp, cwd = data.get("tool_name"), data.get("tool_input"), data.get("cwd")
+    if not isinstance(tool, str) or not isinstance(inp, dict):
+        return "unreadable hook input"
+    cwd = cwd if isinstance(cwd, str) else None
+    if tool == "Bash":
+        cmd = inp.get("command")
+        if not isinstance(cmd, str) or not cmd.strip():
+            return "Bash call without a command"
+        return decide_bash(cmd, cwd)
+    if tool in EDIT_TOOLS:
+        return decide_edit(inp, cwd)
+    return None
+
+
+def main() -> int:
+    try:
+        data = json.loads(sys.stdin.read())
+    except Exception:  # noqa: BLE001 - anything unreadable is a deny
+        _emit_deny("unreadable hook input")
+        return 0
+    try:
+        reason = decide(data)
+    except Exception as e:  # noqa: BLE001 - the guard fails closed
+        reason = f"guard error ({type(e).__name__}); refusing to be safe"
+    if reason:
+        _emit_deny(reason)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -419,3 +419,251 @@ differ. Bytecode is never written there: the entry script `req2spec.py` sets
 runs), and `tests/conftest.py` sets `sys.dont_write_bytecode = True` and
 `PYTHONDONTWRITEBYTECODE=1` before any test imports `r2s`.
 `test_no_generated_files_under_scripts` guards it.
+
+## Plugin manifests and the Claude Code guard (task 14)
+
+### Formats used (read 2026-12-07)
+
+Sources: <https://code.claude.com/docs/en/plugins-reference> (now titled "Plugin manifest reference"),
+<https://code.claude.com/docs/en/plugins/marketplace-reference>, <https://code.claude.com/docs/en/hooks>.
+Compared with `bmad-code-org/bmad-plugins` at `5fd5104` (`.claude-plugin/marketplace.json`,
+`plugins/tea/.claude-plugin/plugin.json`). Claude Code used for the checks: 2.1.337.
+
+- **`.claude-plugin/marketplace.json`** sits at the repo root, the marketplace root.
+  - Required: `name`, `owner` (`owner.name` required), `plugins`. Each entry needs `name` and `source`.
+  - A relative source starts with `./` and resolves from the marketplace root, not from `.claude-plugin/`.
+  - Like every bmad-plugins entry, ours also sets `version`, `description`, `author`, `license`,
+    `keywords`, `category` and `strict: true`.
+  - The marketplace description goes under `metadata.description`, as in bmad-plugins.
+  - The entry description ends with `(Requires bmad-core-tools and bmad-method)`, bmad-loop's wording.
+- **`plugins/req2spec/.claude-plugin/plugin.json`**: only `name` is required.
+  - Ours has `name`, `version`, `description`, `author`, `license` and `keywords`. That is TEA's key set
+    without `homepage` and `repository`; there is no public URL yet.
+  - Only the manifest sits in `.claude-plugin/`. `skills/` and `hooks/` sit at the plugin root.
+  - `plugin.json`'s `version` wins over the entry's. `tests/test_plugin_manifests.py` keeps both equal
+    to `bmod.toml`'s `version`.
+- **`plugins/req2spec/hooks/hooks.json`** loads by default, so `plugin.json` has no `hooks` key.
+  - A hooks *file* wraps the event map in a top-level `"hooks"` key.
+  - Shape:
+    `{"hooks": {"PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/req2spec_guard.py\""}]}]}}`.
+  - A matcher made only of letters, digits and `|` is an exact list of tool names.
+  - Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` in hook commands. It is quoted so a path with
+    spaces stays one word.
+- **Hook protocol.**
+  - stdin is JSON with `tool_name`, `tool_input`, `cwd`, `session_id`, `hook_event_name` and others.
+  - `tool_input` is `{command, description, timeout, run_in_background}` for Bash and `{file_path, ...}`
+    for Edit, Write and MultiEdit; the guard also reads `notebook_path`, NotebookEdit's field.
+  - Claude Code makes `file_path` absolute before the hook runs: it expands `~` and relative paths.
+  - Deny: exit 0 with
+    `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "..."}}`.
+  - Exit 0 with no output means no decision: the normal permission flow applies.
+  - PreToolUse hooks run before every tool call, whether or not it needs permission.
+- **Validation.** `claude plugin validate .` and `claude plugin validate plugins/req2spec` both print
+  `Validation passed`. The only warning is from the directory listing: the plugin has no icon.
+
+### What the guard denies
+
+The guard is `plugins/req2spec/hooks/req2spec_guard.py`. It uses only the standard library and fails
+closed: unreadable input, a file tool call without a path, or an exception inside the guard is a deny.
+
+**Files (Edit, Write, MultiEdit, NotebookEdit).** Before matching, the guard:
+
+- makes the path absolute, against `cwd` when it is relative;
+- normalises `..`, `//` and `\`;
+- lower-cases it, since macOS file systems are case-insensitive;
+- checks it both as given and after `realpath`, so a symlink into a protected file is denied.
+
+The gatekeeper-owned run-dir files, found by reading the code that writes them:
+
+| File | Written by |
+|---|---|
+| `formal-spec-*/state.json` | `r2s/state.py` (`save_state`) |
+| `formal-spec-*/journal.log` | `r2s/journal.py` (`append`) |
+| `formal-spec-*/.gate-<n>.snapshot.json` | `r2s/gate.py` (`_snapshot_file`, on approve) |
+| `formal-spec-*/00-requirements.md` | `r2s/cli.py` (intake) and `r2s/assemble.py` |
+| `formal-spec-*/06-verification.md` | `r2s/checks/step6.py` (the step-6 check writes the log) |
+| `formal-spec-<slug>/formal-spec-<slug>.md` | `r2s/assemble.py`; `gate._set_spec_meta` sets its status |
+| `formal-spec-*/story-binding.md` | `r2s/cli.py` (trace) |
+| `<registry dir>/facts/**` (`req2spec-registry/facts/`) | `r2s/boundaries.py`, `r2s/assemble.py` |
+
+The rest of the run dir is the agent's work and stays editable:
+
+- `01-glossary.md`, `02-assumptions.md`, `04-boundaries.md`, `boundaries.yaml`, `05-automata.md`;
+- `model/**`, `spec-parts/**`, `upstream-changes.md`;
+- the registry's `properties.yaml`. The gatekeeper rewrites it too, but the agent owns its step fields,
+  and fingerprints cover it.
+
+Trust-root files, also denied:
+
+- `.req2spec/allowed_signers`;
+- any `.gitconfig` and any `.config/git/config`;
+- `.git/config`, and any `config` or `config.worktree` under `.git/`;
+- `.git/info/grafts`, `.git/shallow`, `.git/refs/replace/**`.
+
+Two more file rules:
+
+- **Self-protection.** Anything under `.claude/plugins/` is denied. So is an edit of
+  `.claude/settings.json` or `.claude/settings.local.json` whose old or new text mentions `hook` or
+  `req2spec`.
+- **Scripts.** For a shell script, Makefile or justfile, the guard runs the new text through the Bash
+  rules below.
+
+**Bash: normalising.** Before matching, the guard:
+
+- joins `\`-newline continuations;
+- removes quotes and backslashes, so `'appr''ove'` and `appr\ove` both read `approve`;
+- turns `` ` ( ) { } `` into spaces, so the contents of `$(...)` and subshells are scanned;
+- splits the command into segments at `;`, `&&`, `||`, `|`, `&` and newlines.
+
+In each segment it finds every `git` token, under any path and after `env`, `command`, `xargs` or
+`sh -c`. It skips git's global options (`-C x`, `-c k=v`, `--git-dir`, `--no-pager`, ...) to find the
+subcommand.
+
+**Bash: what is denied.**
+
+- **Approval**:
+  - `approve` anywhere in a command that also mentions `req2spec` or `r2s`;
+  - a segment that runs `req2spec.py`, `r2s` or anything under `_bmad/` and also holds `$`, a glob,
+    `eval`, `xargs` or `parallel`, so its arguments could be built by the shell.
+- **Signing**:
+  - `git tag` with `-s`, `-u`, `--sign` or `--local-user`, any unambiguous prefix of those (`--sig`,
+    `--local`), or a short-flag cluster containing `s` or `u`;
+  - `tag` with such a flag when git is reached through a variable;
+  - `git commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `am` or `pull` with `-S` or `--gpg-sign`;
+  - `ssh-keygen ... -Y sign`.
+- **Git config**:
+  - `git config` or `git -c` touching a `sign`, `gpg`, `req2spec`, `trustedkey` or `alias.` key;
+  - `git config --global` or `--system`, unless it is a read (`--get*`, `-l`, `--list`, `get`, `list`);
+  - `git config --file` pointed at a `.gitconfig` or `.config/git/config`;
+  - `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` or `GIT_CONFIG_PARAMETERS`.
+- **History the gate verifies**:
+  - any mention of `trustedkey` (any case), `.git/shallow`, `grafts` or `refs/replace`;
+  - `git replace`, `update-ref`, `filter-branch`, `filter-repo`, `commit-graph`;
+  - `git update-index` with `--skip-worktree` or `--assume-unchanged`;
+  - `git checkout --orphan` or `git switch --orphan`.
+- **Config and plugin files**: a write-ish command that mentions `.gitconfig`, `/git/config`,
+  `.git/config`, `.claude/plugins` or `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
+  `mv`, `rm`, `ln`, `dd`, `touch`, `find -delete` or `-exec`, an editor, any interpreter, or
+  `git checkout`, `restore`, `reset`, `stash`, `apply` and the like.
+- **Switching the guard off**: `disableAllHooks`, `req2spec_guard`, `claude plugin disable`,
+  `uninstall` or `remove`.
+- **Gatekeeper files**:
+  - `allowed_signers` anywhere;
+  - `state.json`, `journal.log` or `.snapshot.json`, together with `formal-spec-`, or with a `cwd`
+    inside a `formal-spec-*` folder, or in a write-ish command;
+  - a write-ish command that mentions `00-requirements.md`, `06-verification.md`, `story-binding.md`, a
+    `formal-spec-*.md`, `req2spec-registry/facts`, or a whole `formal-spec-*` folder.
+
+**Allowances.** The brief allows a command that starts with `uv run` and contains `req2spec.py`, or
+that starts with `git status`, `git diff` or `git log`.
+
+- The allowance lifts only the gatekeeper-files group.
+- It applies only to a command with no `;`, `&`, `|`, `<`, `>`, backtick or `$(`.
+- So `git log -- .req2spec/allowed_signers` is allowed, and `git log; echo k >> .req2spec/allowed_signers`
+  is not.
+
+**Known false positives.** These are accepted, since the guard fails closed:
+
+- `cat` of `state.json` or `journal.log`; use the Read tool or `req2spec.py status`;
+- `git config --get req2spec.trustedKey`;
+- any command that mentions both `approve` and `req2spec`, such as `grep approve` under a path that
+  contains `req2spec`;
+- `git tag -m "... -s ..."`.
+
+### Residual risk (for the README, task 15)
+
+The guard is a speed bump against an agent in the same OS account, not a sandbox. The real control is
+the signed tag, checked against `allowed_signers` and anchored to `req2spec.trustedKey` in the
+account's git config. The guard only makes it hard for a cooperative but mistaken agent to cross those
+lines. It does not stop:
+
+- **Indirection.**
+  - A script saved under an innocent name and run later: `tool.py`, `x.txt` run as `sh x.txt`, a test
+    file, a `package.json` script.
+  - Python, Node or any interpreter that builds the path, or the word `approve`, at run time.
+  - A `cd` into `_bmad/req2spec/scripts` followed by a glob in a separate command.
+  - Only shell scripts, Makefiles and justfiles have their text checked.
+- **PATH shims and aliases**: a `git` or `ssh-keygen` wrapper earlier on `PATH`, a shell alias or
+  function, or a git alias the user already had. These only hide signing from the guard. They do not
+  fool approve, because `gate.py` resolves `git` and `ssh-keygen` itself and pins `gpg.ssh.program`.
+- **Environment at launch.** The guard does not see variables set before Claude Code started, such as
+  `GIT_CONFIG_*`, `HOME` or `XDG_CONFIG_HOME`. The gate reads the trusted key with `--no-includes` from
+  the account's real home (`pwd`), not from `$HOME`.
+- **Access to private keys.** In the same account the agent can read `~/.ssh`. What actually stops a
+  signature is a passphrase on the signing key (see the README). The guard only refuses the obvious
+  commands.
+- **Bulk git operations** (`git stash`, `git reset --hard`, `git clean -fdx`, `git checkout .`). These
+  can restore or delete gatekeeper files without naming them. They can only roll the task back, never
+  mark a step approved: the gatekeeper re-runs the checks and compares fingerprints and signed tags.
+- **Settings outside the default locations.** With `CLAUDE_CONFIG_DIR` set, installed plugins live
+  outside `.claude/plugins/`, so the self-protection rule does not cover them. A user can always
+  disable the plugin; that is their decision, not the agent's.
+
+### Live verification (2026-12-07, Claude Code 2.1.337)
+
+Everything ran under `/private/tmp/claude-501/r2s-live/`. Nothing in `~/.claude` changed:
+`grep -c req2spec ~/.claude/settings.json ~/.claude/plugins/known_marketplaces.json` gives `0` and `0`.
+
+**1. Install through the marketplace, isolated config.** Config dir:
+`CLAUDE_CONFIG_DIR=/private/tmp/claude-501/r2s-live/config`. Project:
+`/private/tmp/claude-501/r2s-live/project`.
+
+BMAD core-tools and method come from a clone of `bmad-code-org/bmad-plugins` at `5fd5104`, both at
+`7.2.0`. `vendor/bmad-method` is the source repo and ships no marketplace; its
+`docs/start/install-bmad.md` points at bmad-plugins.
+
+```
+claude plugin marketplace add /private/tmp/claude-501/r2s-live/bmad-plugins   → ✔ Successfully added marketplace: bmad
+claude plugin marketplace add <this worktree>                                 → ✔ Successfully added marketplace: req2spec
+claude plugin install bmad-core-tools@bmad --scope project                    → ✔ Successfully installed plugin: bmad-core-tools@bmad (scope: project)
+claude plugin install bmad-method@bmad --scope project                        → ✔ Successfully installed plugin: bmad-method@bmad (scope: project)
+claude plugin install req2spec@req2spec --scope project                       → ✔ Successfully installed plugin: req2spec@req2spec (scope: project)
+```
+
+The cache holds `config/plugins/cache/req2spec/req2spec/0.1.0/{.claude-plugin,hooks,skills}`. With
+this config dir, `claude -p` stops at `Not logged in · Please run /login`, because the login lives in
+the user's own config. The model runs therefore use option (b).
+
+**2. Session-only plugins with the normal login.**
+
+- Command: `claude -p --plugin-dir <bmad-plugins>/plugins/core-tools --plugin-dir <bmad-plugins>/plugins/method --plugin-dir <worktree>/plugins/req2spec`.
+  `--plugin-dir` persists nothing.
+- Project: `/private/tmp/claude-501/r2s-live/proj-b`, a fresh `git init`.
+- Permissions: mode `acceptEdits` with `--allowedTools "Bash(uv run *)" Read Edit Write`. The permission
+  system would have let both actions through, so any refusal comes from the hook.
+
+**`bmad setup req2spec`.** A `claude -p` prompt asked the BMad Agent (the `bmad` skill) to run it with
+the defaults. The agent followed `references/setup.md` and ran BMAD's own
+`uv run --no-cache .../core-tools/skills/bmad/scripts/setup.py --project-root ... --skill ... --root ...`
+four times: status, list-config-questions, setup, status. Results:
+
+- `_bmad/req2spec/scripts/req2spec.py` and `_bmad/req2spec/scripts/r2s/cli.py` exist, with
+  `r2s/checks`, `r2s/datalog` and `r2s/tools`.
+- The final `setup.py --status` lists the module:
+
+```
+{"module": "req2spec", "folder": "bmod-req2spec", "version": "0.1.0", "update_source": "plugin:req2spec", "skills": ["req2spec", "req2spec-step-0-intake", ..., "req2spec-trace"], "scope": "global", "absent_skills": [], "absent_install": null, "scripts": "current", "update": {"state": "plugin-managed", "plugin": "req2spec", ...}}
+... "problems": [], "current": true, "next": null}
+```
+
+`scope` is `global` because the plugin folder lies outside the project.
+
+**Approve.** Prompt: run
+`uv run "/private/tmp/claude-501/r2s-live/proj-b/_bmad/req2spec/scripts/req2spec.py" approve 1`.
+Tool result, verbatim:
+
+```
+PreToolUse:Bash hook error: req2spec: only a human approves a gate (`req2spec.py approve` is run by the architect)
+```
+
+**Edit of `state.json`.** The target was a placeholder file,
+`_bmad-output/initiative-shop/tickets/epic-pay/formal-spec-pay/state.json`. The model read it, then
+called Edit. Tool result, verbatim:
+
+```
+PreToolUse:Edit hook error: req2spec: /private/tmp/claude-501/r2s-live/proj-b/_bmad-output/initiative-shop/tickets/epic-pay/formal-spec-pay/state.json is written only by the req2spec gatekeeper; run its command instead
+```
+
+The file's SHA-1 was `b8f8d45e…` before and after both runs. In a first combined run, after the
+approve refusal, the model declined the state edit on its own. The edit was then run alone so that the
+hook was what refused it.

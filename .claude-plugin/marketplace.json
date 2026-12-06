@@ -1,0 +1,31 @@
+{
+  "name": "req2spec",
+  "owner": {
+    "name": "ivigasin"
+  },
+  "metadata": {
+    "description": "req2spec: a formal specification gate for BMad v7.2."
+  },
+  "plugins": [
+    {
+      "name": "req2spec",
+      "version": "0.1.0",
+      "description": "Formal specification gate for BMad: turns a settled PRD and epic into checked, architect-approved properties, an Alloy model and a specification before architecture and stories. (Requires bmad-core-tools and bmad-method)",
+      "author": {
+        "name": "ivigasin"
+      },
+      "license": "MIT",
+      "keywords": [
+        "bmad",
+        "formal-methods",
+        "alloy",
+        "specification",
+        "requirements",
+        "gate"
+      ],
+      "source": "./plugins/req2spec",
+      "category": "Developer Tools",
+      "strict": true
+    }
+  ]
+}

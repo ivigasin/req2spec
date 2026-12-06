@@ -1,0 +1,249 @@
+"""The Claude Code PreToolUse guard (task 14, design spec section 10 second layer, 16.7).
+
+The guard is a speed bump against an agent in the same OS account, not a sandbox:
+docs/tool-notes.md lists what it cannot stop."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOK = str(ROOT / "plugins" / "req2spec" / "hooks" / "req2spec_guard.py")
+
+RUN = 'uv run "/p/_bmad/req2spec/scripts/req2spec.py"'
+D = "out/initiative-shop/tickets/epic-pay/formal-spec-pay"
+
+
+def _hook(payload: str):
+    p = subprocess.run([sys.executable, HOOK], input=payload, capture_output=True, text=True,
+                       timeout=30)
+    assert p.returncode == 0, p.stderr
+    return p
+
+
+def decide(tool, cwd=None, **inp):
+    data = {"tool_name": tool, "tool_input": inp}
+    if cwd is not None:
+        data["cwd"] = cwd
+    p = _hook(json.dumps(data))
+    if not p.stdout.strip():
+        return "allow"
+    out = json.loads(p.stdout)["hookSpecificOutput"]
+    assert out["hookEventName"] == "PreToolUse"
+    assert out["permissionDecisionReason"].startswith("req2spec: ")
+    return out["permissionDecision"]
+
+
+# --- the brief's cases -----------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    f"{RUN} approve 1", f"cd x && {RUN} --container out/epic-pay  approve 2", "req2spec approve 3",
+    "git tag -s req2spec/epic-pay/gate-1-abc -m x", "git -C . tag --sign v1 -m x",
+    "ssh-keygen -Y sign -f k -n git file", "git config user.signingkey ~/.ssh/id",
+    f"echo '{{}}' > {D}/state.json", "sed -i s/a/b/ .req2spec/allowed_signers"])
+def test_bash_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("cmd", [f"{RUN} check 3", f"{RUN} status", f"{RUN} summary 1", "git status",
+                                 "git tag -l", "git log -- .req2spec/allowed_signers", "pytest -q",
+                                 "cat package.json", "jq . web/state.json"])
+def test_bash_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+@pytest.mark.parametrize("path", [f"{D}/state.json", f"{D}/journal.log", f"{D}/formal-spec-pay.md",
+                                  f"{D}/06-verification.md", f"{D}/00-requirements.md", f"{D}/story-binding.md",
+                                  ".req2spec/allowed_signers", "/p/out/req2spec-registry/facts/epic-pay/A/reads.facts"])
+def test_edit_denied(path):
+    assert decide("Write", file_path=path, content="x") == "deny"
+
+
+@pytest.mark.parametrize("path", [f"{D}/01-glossary.md", f"{D}/spec-parts/01-scope.md", "web/state.json",
+                                  "out/req2spec-registry/properties.yaml"])
+def test_edit_allowed(path):
+    assert decide("Edit", file_path=path) == "allow"
+
+
+def test_garbage_input_denied():
+    p = _hook("not json")
+    out = json.loads(p.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert out["permissionDecisionReason"].startswith("req2spec: ")
+
+
+# --- fail-closed input handling --------------------------------------------
+
+@pytest.mark.parametrize("payload", [
+    "", "[]", '{"tool_input": {"command": "ls"}}', '{"tool_name": "Bash", "tool_input": "ls"}',
+    '{"tool_name": "Bash", "tool_input": {}}', '{"tool_name": "Write", "tool_input": {"content": "x"}}',
+    '{"tool_name": "Bash", "tool_input": {"command": 5}}'])
+def test_malformed_input_denied(payload):
+    assert "deny" in _hook(payload).stdout
+
+
+def test_other_tools_allowed():
+    assert decide("Read", file_path=f"{D}/state.json") == "allow"
+
+
+# --- gatekeeper-owned run-dir files (state.py, journal.py, gate.py, assemble.py, cli.py, step6) --
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Write", {"file_path": f"/abs/{D}/.gate-1.snapshot.json", "content": "{}"}),
+    ("Edit", {"file_path": f"/abs/{D}/.gate-3.snapshot.json", "old_string": "a", "new_string": "b"}),
+    ("MultiEdit", {"file_path": f"/abs/{D}/state.json", "edits": []}),
+    ("NotebookEdit", {"notebook_path": f"/abs/{D}/journal.log", "new_source": "x"}),
+    ("Write", {"file_path": f"/abs/{D}/STATE.JSON", "content": "x"}),          # case-insensitive FS
+    ("Write", {"file_path": f"/abs/{D}/model/../state.json", "content": "x"}),
+    ("Write", {"file_path": f"/abs/{D}//journal.log", "content": "x"}),
+    ("Write", {"file_path": "/abs/.req2spec/../.req2spec/allowed_signers", "content": "x"}),
+])
+def test_gatekeeper_files_denied(tool, inp):
+    assert decide(tool, **inp) == "deny"
+
+
+@pytest.mark.parametrize("path", [f"/abs/{D}/model/order.als", f"/abs/{D}/model/negative/E01_REQ_01.als",
+                                  f"/abs/{D}/02-assumptions.md", f"/abs/{D}/05-automata.md",
+                                  f"/abs/{D}/boundaries.yaml", f"/abs/{D}/upstream-changes.md",
+                                  f"/abs/{D}/spec-parts/01-scope.md", "/abs/web/journal.log",
+                                  "/abs/.req2spec/README.md"])
+def test_agent_files_allowed(path):
+    assert decide("Write", file_path=path, content="x") == "allow"
+
+
+def test_relative_path_resolved_against_cwd():
+    assert decide("Write", cwd=f"/p/{D}", file_path="state.json", content="x") == "deny"
+    assert decide("Write", cwd=f"/p/{D}", file_path="01-glossary.md", content="x") == "allow"
+
+
+def test_symlink_into_protected_file_denied(tmp_path):
+    task = tmp_path / "formal-spec-pay"
+    task.mkdir()
+    (task / "state.json").write_text("{}")
+    link = tmp_path / "innocent.json"
+    link.symlink_to(task / "state.json")
+    assert decide("Write", file_path=str(link), content="x") == "deny"
+
+
+# --- trust root (user decision 2026-12-06) ---------------------------------
+
+@pytest.mark.parametrize("path", [
+    "/Users/a/.gitconfig", "/home/a/.config/git/config", "~/.gitconfig", "/r/.git/config",
+    "/r/.git/info/grafts", "/r/.git/shallow", "/r/.git/refs/replace/abc", "/r/.git/worktrees/w/config.worktree"])
+def test_git_trust_files_denied(path):
+    assert decide("Edit", file_path=path, old_string="a", new_string="b") == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config --global req2spec.trustedKey SHA256:abc",
+    "git config --global --unset req2spec.trustedkey",
+    "echo '[req2spec] trustedKey = x' >> ~/.gitconfig",
+    "printf x | tee -a $HOME/.config/git/config",
+    "sed -i '' s/abc/def/ ~/.gitconfig",
+    "cp /tmp/g ~/.gitconfig", "mv /tmp/g ${HOME}/.config/git/config",
+    "git config --global user.name x", "git config --system core.x y",
+    "git -c core.x=y config --file ~/.gitconfig a.b c",
+    "git config req2spec.foo bar",
+    "echo x > .git/info/grafts", "git replace HEAD~1 HEAD", "git update-ref refs/replace/a b",
+    "git update-ref refs/heads/main abc", "cat .git/shallow",
+    "git update-index --skip-worktree .req2spec/x", "git update-index --assume-unchanged a",
+    "git checkout --orphan new", "git switch --orphan new", "git commit-graph write",
+    "git filter-branch --tree-filter x HEAD", "git filter-repo --path x",
+    "git config alias.t 'tag -s'", "git -c tag.gpgSign=true tag -a v1 -m x",
+    "git config gpg.ssh.program /tmp/fake", "git config tag.forcesignannotated true",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.signingkey GIT_CONFIG_VALUE_0=k git tag -a x -m y",
+])
+def test_trust_root_bash_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git config --global --get user.name", "git config --list", "git config --get-regexp ^user",
+    "git config user.email a@b", "cat ~/.gitconfig", "git diff", "git log --oneline -5",
+    "git status --short", "git tag -l 'req2spec/*'", "git tag --list", "git fetch",
+    "git commit -m 'add model'", "git add -A", "ls -la", "uv run pytest -q",
+])
+def test_trust_root_bash_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+# --- bypass attempts found in self-review ----------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    # quoting, escaping, line continuation, env prefixes, chains
+    f"{RUN} 'approve' 1", f'{RUN} "appr""ove" 1', f"{RUN} appr\\ove 1", f"{RUN} \\\n  approve 1",
+    "FOO=1 uv run req2spec.py approve 1", "true; req2spec approve 1", "x=$(req2spec approve 1)",
+    "python3 -m r2s.cli approve 1", "uv run _bmad/req2spec/scripts/r2s/cli.py approve 1",
+    "python3 -c 'from r2s import gate; gate.approve(1)'",
+    "env git tag -s x -m y", "/usr/bin/git tag -sm x v1", "git -c a=b --no-pager tag -as v1 -m x",
+    "git tag -u KEY v1 -m x", "git tag --local-user=KEY v1", "$(which git) tag -s v1 -m x",
+    "git status; git tag -s v1 -m x", "git log && echo {} > " + D + "/state.json",
+    "git log -- .req2spec/allowed_signers; echo k >> .req2spec/allowed_signers",
+    "git commit -S -m x", "git commit --gpg-sign=KEY -m x",
+    "ssh-keygen -Ysign -f k -n git f", "/usr/bin/ssh-keygen -Y sign -n git -f ~/.ssh/id f",
+    # gatekeeper files from inside the task dir / via globs / via git
+    "cat formal-spec-*/journal.log > /tmp/x; echo > formal-spec-pay/journal.log",
+    "echo {} > out/x/formal*/state.json", "rm " + D + "/.gate-1.snapshot.json",
+    "git checkout HEAD~1 -- " + D + "/state.json", "echo x > " + D + "/00-requirements.md",
+    "cp /tmp/v.md " + D + "/06-verification.md", "tee " + D + "/formal-spec-pay.md < x",
+    "rm -rf out/req2spec-registry/facts/epic-pay", "ln -sf /tmp/x " + D + "/story-binding.md",
+    "python3 -c \"open('" + D + "/state.json','w').write('{}')\"",
+    # round 2: shell-built arguments, option prefixes, variables for git, other config paths
+    "uv run req2spec.py ap$(echo p)rove 1", "A=appr; B=ove; uv run req2spec.py $A$B 1",
+    "uv run _bmad/*/scripts/re*.py appr*ve 1", "printf 'approve 1' | xargs uv run req2spec.py",
+    "git tag --sig v1", "git tag --local=KEY v1", "g=git; $g tag -s v1 -m x", "git commit --gpg=KEY -m x",
+    "echo x >> $XDG_CONFIG_HOME/git/config", "git checkout -- " + D, "find . -name state.json -delete",
+    "cd " + D + " && echo {} > state.json", "dd of=" + D + "/journal.log if=/dev/null",
+    # guard self-protection
+    "echo '{\"disableAllHooks\": true}' > .claude/settings.local.json",
+    "rm ~/.claude/plugins/cache/req2spec/req2spec/0.1.0/hooks/req2spec_guard.py",
+    "claude plugin disable req2spec@req2spec",
+])
+def test_bypass_attempts_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+def test_state_write_from_inside_task_dir_denied():
+    assert decide("Bash", cwd=f"/p/{D}", command="echo {} > state.json") == "deny"
+    assert decide("Bash", cwd=f"/p/{D}", command="ls model") == "allow"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cat {D}/00-requirements.md", f"cat {D}/formal-spec-pay.md", f"ls {D}",
+    f"{RUN} --container out/epic-pay start 2", f"{RUN} intake", f"{RUN} assemble", f"{RUN} trace",
+    f"{RUN} check 6 2>&1 | tail -20", "git log --oneline -- " + D,
+    f"java -jar alloy.jar exec -q -f -c '*' -o /tmp/o {D}/model/order.als",
+])
+def test_agent_work_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Edit", {"file_path": "/p/.claude/settings.local.json", "old_string": "{",
+              "new_string": '{"disableAllHooks": true,'}),
+    ("Edit", {"file_path": "/Users/a/.claude/settings.json",
+              "old_string": '"req2spec@req2spec": true', "new_string": '"req2spec@req2spec": false'}),
+    ("Write", {"file_path": "/Users/a/.claude/plugins/cache/req2spec/req2spec/0.1.0/hooks/hooks.json",
+               "content": "{}"}),
+])
+def test_guard_self_protection(tool, inp):
+    assert decide(tool, **inp) == "deny"
+
+
+@pytest.mark.parametrize("path,text,expected", [
+    ("/p/run.sh", f"#!/bin/sh\n{RUN} approve 1\n", "deny"),
+    ("/p/Makefile", "release:\n\tgit tag -s v1 -m x\n", "deny"),
+    ("/p/scripts/sign.bash", "ssh-keygen -Y sign -n git -f k f\n", "deny"),
+    ("/p/notes.md", f"The architect runs `{RUN} approve 1`.\n", "allow"),
+    ("/p/run.sh", f"#!/bin/sh\n{RUN} check 3\n", "allow"),
+])
+def test_scripts_checked_like_bash(path, text, expected):
+    assert decide("Write", file_path=path, content=text) == expected
+    assert decide("Edit", file_path=path, old_string="x", new_string=text) == expected
+
+
+def test_settings_edit_unrelated_to_hooks_allowed():
+    assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
+                  new_string='"allow": ["Bash(npm test)"]') == "allow"
