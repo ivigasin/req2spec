@@ -1,0 +1,6 @@
+.decl edge(a: symbol, b: symbol)
+.input edge
+.decl reach(a: symbol, b: symbol)
+.output reach
+reach(a, b) :- edge(a, b).
+reach(a, c) :- reach(a, b), edge(b, c).

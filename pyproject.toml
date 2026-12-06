@@ -1,0 +1,19 @@
+[project]
+name = "req2spec-dev"
+version = "0.0.0"
+description = "Development environment for req2spec (shipped scripts declare their own dependencies inline)."
+requires-python = ">=3.11"
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pyyaml>=6.0.2,<7",
+    "z3-solver>=4.12",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["plugins/req2spec/skills/bmod-req2spec/scripts"]
+markers = ["tool: needs an external tool (Java/Alloy, Souffle, z3, git signing, ssh-keygen); fails when the tool is missing"]
