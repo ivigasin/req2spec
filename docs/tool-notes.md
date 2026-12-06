@@ -369,35 +369,35 @@ reads `<project root>/skills/`, so it is pointed at the plugin folder, whose `sk
 uv run vendor/bmad-method/skills/core-tools/bmad/scripts/validate_manifests.py --project-root plugins/req2spec
 ```
 
-Exit 1. Output (full):
+Current result, exit 0:
+
+```
+bmod files valid: 11 skills, 1 module records, 1 knowledge documents.
+```
+
+**`after` is removed for good** (customer decision, task 13). No member manifest carries
+`[skill.help].after`, and `tests/test_manifests.py::test_member_manifests` fails if one does. The
+"run after the PM" ordering is kept in two places instead:
+
+- the `[[slots]]` entry of `help/routing.toml` (`PRD settled, before architecture`);
+- the text of the `req2spec` skill (`after John, the PM (`bmad-agent-pm`)`, checked by
+  `test_orchestrator`).
+
+Why `after` had to go. The first run, with `after = ["bmad-agent-pm"]` as the brief and design
+spec 16.7 asked, exited 1:
 
 ```
 bmod file validation failed (1):
   skills/req2spec/bmod.toml: [skill.help].after names 'bmad-agent-pm', which this repository does not ship
 ```
 
-`skill_help_problems` (validate_manifests.py) requires every `[skill.help].after` name to be a skill
-of the repository being checked. The brief and design spec 16.7 mandate
-`after = ["bmad-agent-pm"]` on the orchestrator; `bmad-agent-pm` ships in BMAD's method module, not
-here. The runtime does not object: `knowledge.py` (lines 692-705, 1281-1282) only renders the names
-as `after: bmad-agent-pm` in the help index. Task 13 reported BLOCKED on it.
+`skill_help_problems` (validate_manifests.py) requires every `[skill.help].after` name to be a
+skill of the repository being checked. `bmad-agent-pm` ships in BMAD's method module, not here. The
+runtime itself would not have objected: `knowledge.py` (lines 692-705, 1281-1282) only renders the
+names as `after: bmad-agent-pm` in the help index. Design spec 16.7's `after` line is superseded by
+this decision.
 
-**Customer decision: drop `after`.** `req2spec/bmod.toml` has no `after`. The "run after the
-PM" ordering lives in two places instead: the `[[slots]]` entry of `help/routing.toml` (`PRD
-settled, before architecture`) and the text of the `req2spec` skill. Re-run of the same command,
-exit 0:
-
-```
-bmod files valid: 11 skills, 1 module records, 1 knowledge documents.
-```
-
-With that one line removed, as a probe only (the line was put back):
-
-```
-bmod files valid: 11 skills, 1 module records, 1 knowledge documents.
-```
-
-So nothing else in the record, the member manifests, `help/routing.toml` or `help/req2spec.md` is
+The clean run also means nothing in the record, the member manifests, `help/routing.toml` or `help/req2spec.md` is
 rejected, and the runtime checks (`setup.discover_installation`, `read_module_scripts`,
 `knowledge.collect`, `build_index`, the digest budget), which run only on a tree with no other
 problem, pass too.

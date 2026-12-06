@@ -49,7 +49,7 @@ Only the architect approves a gate. The agent stops at each gate and never runs 
   formal-spec-<slug>.md                   the specification, written by `assemble`
   00-requirements.md                      written by `intake`
   01-glossary.md  02-assumptions.md  04-boundaries.md  boundaries.yaml  05-automata.md
-  model/*.als  model/negative/*.als       06-verification.md (written by `check 6`)
+  model/*.als  model/negative/*.als       06-verification.md (written by check 6)
   spec-parts/01-scope.md  upstream-changes.md (optional)
   story-binding.md                        written by `trace`
   state.json  journal.log                 written by the gatekeeper only

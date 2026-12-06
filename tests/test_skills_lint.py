@@ -175,7 +175,18 @@ def test_commands_are_real(member):
             assert re.match(r"\s+[0-8]\b", rest), (member, cmd, rest)
         if cmd in ("summary", "approve"):
             assert re.match(r"\s+[1-3]\b", rest), (member, cmd, rest)
-    assert "req2spec.py approve" not in text or "Never run" in text
+    assert f"{RUN} approve" not in text, member  # skills never spell out the approve command
+
+
+_BARE = re.compile(r"`((?:start|check|rollback|summary|approve)\s+[0-9]\S*)`")
+
+
+@pytest.mark.parametrize("doc", [f"{m}/SKILL.md" for m in MEMBERS] + ["bmod-req2spec/help/req2spec.md"])
+def test_no_bare_commands(doc):
+    """A command is always written as a full line (`uv run ".../req2spec.py" rollback 3`), never as
+    a bare `rollback 3`, `check 6` or `start 0` the agent could not run as written."""
+    text = (SKILLS / doc).read_text(encoding="utf-8")
+    assert not _BARE.findall(text), (doc, _BARE.findall(text))
 
 
 @pytest.mark.parametrize("member", ["req2spec", *(f"req2spec-step-{n}-{STEP_DIRS[n]}" for n in GATE_OF)])

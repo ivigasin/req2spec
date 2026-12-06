@@ -64,7 +64,7 @@ later PRD edit is noticed: when a source's bytes change, step 0 and every later 
 
 ## Rules
 
-- Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" intake`; never write `00-requirements.md` yourself. Intake needs step 0 to be `draft`, which `start 0` makes it. It prints `<n> requirements from <m> sources`.
+- Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" intake`; never write `00-requirements.md` yourself. Intake needs step 0 to be `draft`, which the start command of "Before you start" makes it. It prints `<n> requirements from <m> sources`.
 - The same id with the same text in several sources is one requirement. In `Requirements`, `Invariants` and `Constraints` the same id with a different text is a conflict. In `Capabilities` and `Capabilities Matrix` the text of a table row is the capability cell only, and the nearest source wins, so a capability row never conflicts.
 - On `S0-CONFLICT` show the architect both texts and stop: the PRD must be fixed by its owner. Each `S0-CONFLICT <id>: <first path> | <other path>` line names the two files; quote the id's clause from each.
 - On `S0-NO-SOURCES` or `S0-EMPTY` stop and tell the architect: the container has no BMAD source, or the sources declare no id. That is fixed in the PRD by John (`bmad-agent-pm`) or Sofia (`bmad-agent-po`), never by you.

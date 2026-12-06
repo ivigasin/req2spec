@@ -40,3 +40,28 @@ def test_command_order_and_scopes(tmp_path):
     r = run_alloy(m)
     assert [(c.name, c.scope) for c in r] == [
         ("zebra", "for 3"), ("alpha", "for 3 but 2 A"), ("run$3", "for 2")]
+
+
+TEMPLATE = (Path(__file__).parent.parent.parent / "plugins" / "req2spec" / "skills"
+            / "req2spec-step-5-automata" / "template-model.als")
+
+
+def test_step5_template_model_parses_and_runs():
+    """The model template the step-5 skill hands the agent is valid Alloy 6: every check is clean
+    and every witness is satisfiable, all at the default scope."""
+    r = run_alloy(TEMPLATE)
+    assert [(c.name, c.kind, c.satisfiable) for c in r] == [
+        ("INV_1", "check", False), ("E01_REQ_04", "check", False),
+        ("witness_INV_1", "run", True), ("witness_E01_REQ_04", "run", True)]
+    assert all(c.scope.endswith("for 4 but 10 steps") for c in r)
+
+
+def test_step5_template_negative_model_finds_counterexample(tmp_path):
+    """Removing the guard of `pay`, as the template's negative-model note says, breaks INV_1."""
+    neg = tmp_path / "INV_1.als"
+    text = TEMPLATE.read_text(encoding="utf-8")
+    guard = "  o.state = Open                                   // guard\n"
+    assert guard in text
+    neg.write_text(text.replace(guard, "", 1), encoding="utf-8")
+    own = [c for c in run_alloy(neg) if c.kind == "check" and c.name == "INV_1"]
+    assert len(own) == 1 and own[0].satisfiable is True

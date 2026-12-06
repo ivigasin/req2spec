@@ -56,11 +56,11 @@ Nothing by hand. `06-verification.md` in the task folder is written by the check
   `java -jar "<alloy jar>" exec -q -f -c <Alloy name> -o "<scratch folder>" "<task folder>/<model>"`
   For example, for `S6-COUNTEREXAMPLE INV-1 model/order.als for 4 but 10 steps`:
   `java -jar "{project-root}/_bmad/req2spec/vendor/alloy.jar" exec -q -f -c INV_1 -o "/tmp/req2spec-cex" "<task folder>/model/order.als"`.
-  `<alloy jar>` is `$REQ2SPEC_ALLOY_JAR` when set, else `modules.req2spec.alloy_jar` in the BMAD config (`_bmad/config.toml`), else `{project-root}/_bmad/req2spec/vendor/alloy.jar`. The scratch folder must be outside the task folder; `-f` recreates it.
+  `<alloy jar>` is `$REQ2SPEC_ALLOY_JAR` when set, else `alloy_jar` under `[modules.req2spec]` in the BMAD config (`_bmad/config.toml`, then `_bmad/custom/config.toml`, then `_bmad/custom/config.user.toml`; a later file wins), else `{project-root}/_bmad/req2spec/vendor/alloy.jar`. The scratch folder must be outside the task folder; `-f` recreates it.
   Then read `<scratch folder>/receipt.json`: the counterexample is in `commands.<Alloy name>.solution` (`commands.INV_1.solution` in the example), whose `instances` are the states of the trace in order. Each instance's `values` show which atoms exist and what their fields hold, and `skolems` name the atoms the assertion is about. No `solution` key means no counterexample.
 - The story uses the glossary's words, not Alloy's: who did what, in which order, and what state the entity ended in. It ends with "Is that allowed?", like the gap questions of step 2.
 - An accepted counterexample becomes an assumption tagged `[verification/<property id>]` in step 2, in the architect's words.
-- On `S6-VACUOUS <id>` the witness found no instance: the model never reaches the situation the property talks about. On `S6-NEGATIVE-PASSES <id>` the negative model finds no counterexample: the property or its negative model is empty. Tell the architect which, and roll back to step 5 (`uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" rollback 5`) to fix the model; if the formula itself is empty, the property changes, which is the architect's call (`rollback 3`).
+- On `S6-VACUOUS <id>` the witness found no instance: the model never reaches the situation the property talks about. On `S6-NEGATIVE-PASSES <id>` the negative model finds no counterexample: the property or its negative model is empty. Tell the architect which, and roll back to step 5 (`uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" rollback 5`) to fix the model; if the formula itself is empty, the property changes, which is the architect's call (`uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" rollback 3`).
 - On `S6-Z3 <id>: <reason>` the violating scenario does not violate the Z3 property: show the architect and ask whether the property or the scenario is wrong; both live in step 3.
 - Never weaken a property on your own. Never edit a model, a property or an assumption in this step: every change goes through the rollback the architect chose.
 - Never edit state.json, journal.log, 00-requirements.md, 06-verification.md, the formal-spec file, story-binding.md or anything under the registry's facts folder. Never edit a PRD, a ticket, tickets.toml or a plan.
@@ -68,8 +68,8 @@ Nothing by hand. `06-verification.md` in the task folder is written by the check
 ## Finish
 
 1. Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" check 6`.
-2. Act on every reported code as the rules say, and run the check again until it passes (exit 0).
-   The loop ends on a clean run.
+2. Act on every reported code as the rules say, and run the check again until it passes (exit 0)
+   or a rollback sends you back to the orchestrator. The loop ends on a clean run.
 3. Go back to the `req2spec` skill, which loads step 7.
 
 Never run or suggest running the approve command yourself.

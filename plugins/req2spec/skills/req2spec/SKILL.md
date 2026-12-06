@@ -64,7 +64,30 @@ override:
    step, `<n> <name> <status>`, with status `not_started`, `draft`, `verified` or `approved`. It
    re-checks fingerprints first, so a changed file (a PRD edit included) shows here as an earlier
    step back in `draft`.
-2. Pick the first step that is not `verified` or `approved`, and load that step's skill:
+2. Check the gates first. Gate 1 stands after step 3, gate 2 after step 4, gate 3 after step 8.
+   Go through steps 3, 4 and 8 in that order. Stop at the first one that is `verified` but not
+   `approved` while every step before it is `verified` or `approved`. Tell the architect which
+   `summary` command to run, and stop. Do not load a step skill.
+   - step 3 `verified`, not `approved`: the architect runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 1`;
+   - step 4 `verified`, not `approved`: the architect runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 2`;
+   - step 8 `verified`, not `approved`: the architect runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 3`.
+
+   `summary` prints:
+   - what changed;
+   - the new assumptions;
+   - the irreversible properties next to their paraphrases;
+   - `Trusted key:` and `Digest:`;
+   - the exact `git tag -s ...` command.
+
+   Approval is the architect's alone:
+   - once per machine, they run `git config --global req2spec.trustedKey <SHA256 fingerprint>`
+     for their SSH signing key;
+   - once per repository, they commit `.req2spec/allowed_signers`, in a first commit signed by
+     that key;
+   - for each gate, they create the signed tag `summary` prints, then approve the gate as the
+     module's help topic (`bmod-req2spec/help/req2spec.md`) describes.
+3. If no gate stopped you, take the first step that is not `verified` or `approved`, and load that
+   step's skill:
 
    | Step | Skill |
    |---|---|
@@ -78,23 +101,10 @@ override:
    | 7 | `req2spec-step-7-enforcement` |
    | 8 | `req2spec-step-8-assembly` |
 
-3. If the next step is blocked by a gate, tell the architect which `summary` command to run and
-   stop. Gate 1 stands after step 3, gate 2 after step 4, gate 3 after step 8:
-   - step 3 `verified`, not `approved`: the architect runs
-     `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 1`;
-   - step 4 `verified`, not `approved`: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 2`;
-   - step 8 `verified`, not `approved`: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 3`.
-
-   `summary` prints what changed, the new assumptions, the irreversible properties next to their
-   paraphrases, `Trusted key:`, `Digest:` and the exact `git tag -s ...` command. Approval is the
-   architect's alone: once per machine they run
-   `git config --global req2spec.trustedKey <SHA256 fingerprint>` for their SSH signing key; once
-   per repository they commit `.req2spec/allowed_signers`, the first commit touching it signed by
-   that key; per gate they create the signed tag `summary` prints and approve the gate as the
-   module's help topic (`bmod-req2spec/help/req2spec.md`) describes.
-4. All steps approved: tell the architect that Sofia (`bmad-agent-po`) should list
-   `formal-spec-<slug>.md` in the container's `companions:` and in each story's `context:`. When
-   the stories exist, offer `req2spec-trace`.
+4. The task is finished when no step is left and step 8 is `approved`. Approval marks only the
+   gate steps 3, 4 and 8 as `approved`; the other steps stay `verified`. Then tell the architect that
+   Sofia (`bmad-agent-po`) should list `formal-spec-<slug>.md` in the container's `companions:` and
+   in each story's `context:`. When the stories exist, offer `req2spec-trace`.
 
 ## Rules
 
