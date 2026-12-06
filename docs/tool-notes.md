@@ -189,35 +189,109 @@ after `sources`.
 
 ### Ticket semantics: mirrors BMAD v7.2.0 `tickets.py` (customer decision)
 
-The brief said leaf lists are added to the entry's, and that a leaf `status: dropped` always drops the story.
-The customer decided to mirror BMAD exactly instead. `r2s/trace.py` cites a `tickets.py` line for each copied rule:
+The brief said leaf lists are added to the entry's, and that a leaf `status: dropped` always drops
+the story. The customer decided to mirror BMAD exactly instead.
 
-- **Leaf lists replace entry lists** (`load_folder` 407-412, `_override_str_list` 167-170).
-  - `covers` is replaced whenever the leaf has a `covers` list, even an empty one.
-  - `invariants` and `context` are replaced unless the leaf key is absent, null or `""`.
-- **`TR-COVERS-DRIFT {story id}`** is req2spec's own code. It mirrors BMAD's `covers_drift`
-  (2311-2315): the entry and the leaf both have `covers`, and the sorted lists differ. The detail is
-  `entry: …; leaf: …`.
-- **Dropped** means `state == "dropped"` (2292). The state is `tracker_status or STATE_OF[status]`:
-  - from the leaf (403);
-  - a joined plan overwrites it, again as `tracker_status or STATE_OF[plan status]` (455);
-  - so the plan's status wins over the leaf's, and a leaf `tracker_status` wins over both.
-- **Plans** are any `*.md` in `tickets/` that is not a leaf type and has a `ticket` key (367-370).
-  - `ticket` names the entry id, or else a leaf file stem (437-441).
-  - A plan that names nothing is skipped (442-446).
-- **Leaf stories with no `[[entry]]`** are tickets too (378-397). Their order is entries, then
-  unlisted leaves by id, then leaves without an id (423).
-- **Context paths** are compared after `_norm_ctx_path` (2248-2254).
-- **`X.n` resolves to `X`**: `SUB_ID_RE` (92) and `_resolve_declared_id` (2193-2199).
+`r2s/trace.py` cites a line for each copied rule, written `T` for `tickets.py` and `F` for
+`frontmatter.py`. Every line number below was checked against `vendor/bmad-method` at c978bf8.
 
-Deviations:
+**Leaf lists replace entry lists** (`load_folder` 395-419: `covers` 408-409, `okrs`, `invariants`
+and `context` 410-412; `_override_str_list` 167-170).
 
-- **Unreadable input.** Where `tickets.py` refuses the tree (bad TOML or frontmatter, duplicate
-  ids, two plans for one ticket), `trace()` raises `TicketsError`. The CLI reports it as
-  `TR-BAD-TICKETS` (exit 1).
-- **Unknown statuses.** An unknown leaf status reads as not dropped; BMAD refuses it.
-- **No stories.** `TR-NO-TICKETS` is reported when the epic has no stories at all, that is, no
-  `[[entry]]` and no leaf files.
+- `covers` is replaced whenever the leaf has a `covers` list, even an empty one.
+- `invariants` and `context` are replaced unless the leaf key is absent, null or `""`.
+  `parse_frontmatter` turns null into `""` (T 140).
+
+**`TR-COVERS-DRIFT {story id}`** is req2spec's own code. It mirrors BMAD's `covers_drift`
+(T 2314-2318): the entry and the leaf both have `covers`, and the sorted lists differ. The detail is
+`entry: …; leaf: …`.
+
+**Dropped** means `state == "dropped"` (T 2292). The state is `tracker_status or STATE_OF[status]`:
+
+- from the leaf (T 403);
+- a joined plan then overwrites it with `tracker_status or STATE_OF[plan status]` (T 457);
+- an unknown plan status reads as `blocked` (T 452-456);
+- so the plan's status wins over the leaf's, and a leaf `tracker_status` wins over both.
+
+**Plans**
+
+- A plan is any `*.md` in `tickets/` (glob T 356) that is not a leaf type and has a `ticket` key
+  (T 361-363).
+- `ticket` names the entry id (T 436-438), or else a leaf file stem (T 439-440).
+- A plan that names nothing is skipped (T 441-445).
+
+**Leaf stories with no `[[entry]]`** are tickets too (T 373-391). They come in this order (T 421):
+entries, then unlisted leaves by id, then leaves without an id. Duplicate leaf ids are refused
+(T 367-371).
+
+**Frontmatter is read the way BMAD reads it**:
+
+- fences as in F `split` (12, 15-24);
+- the typed loader of F 27-36, where only null, `true`/`false` and whole numbers are typed, so
+  `1.10` and `yes` stay text;
+- `parse_frontmatter` (T 122-140).
+
+**Context paths** are compared after `_norm_ctx_path` (T 2248-2254).
+
+**`X.n` resolves to `X`**: `SUB_ID_RE` (T 92) and `_resolve_declared_id` (T 2193-2199).
+
+Ruling (fix round 1): a story covering `E01-REQ-03.1` binds property `E01-REQ-03.2`. The brief,
+`_resolve_declared_id` and the customer decision agree on this.
+
+#### Refusals: every one is `TR-BAD-TICKETS`, none fails open
+
+Where `tickets.py` raises `TicketError`, `load_stories` raises `TicketsError`. The CLI prints
+`TR-BAD-TICKETS <container>: <reason>` on one line and exits 1. The refusals mirrored:
+
+- `tickets_dir`, earlier layout (T 192-204).
+- `load_breakdown` (T 221-263):
+  - bad TOML;
+  - `next_id` not a whole number;
+  - two kinds of table;
+  - tables that are not tables;
+  - a non-list `covers`, `after`, `references`, `notes`, `okrs`, `invariants` or `context` (240-243);
+  - an entry without an `id`;
+  - a bad entry `after`.
+- `load_folder`:
+  - an entry type that is not `story`, `spike` or `bug` (T 316-317);
+  - two entries with one id (T 318-319);
+  - an unclosed frontmatter on a `story-*`, `spike-*` or `bug-*` file (T 359-360);
+  - an unknown leaf `status` (T 364) or `tracker_status` (T 365);
+  - duplicate leaf ids (T 367-371);
+  - a non-string-list `okrs`, `invariants` or `context` (T 410-412);
+  - a bad leaf `after` (T 420).
+- `parse_frontmatter`: invalid YAML, or a frontmatter that is not a mapping (T 128-139), in any
+  `.md` of `tickets/`.
+- `join_plans`: two plans for one ticket (T 446-447).
+
+Not mirrored, because none of these changes a binding:
+
+- the `after` graph (`_resolve` 558-645, `_check_cycles` 647-672);
+- sibling epic folders, which `load_tree` also loads;
+- the container file (`load_container` 278-299).
+
+`tickets.py trace` reports those itself, and it must be clean too (design spec 16.6).
+
+The reviewer's 22-tree harness (`/private/tmp/claude-501/trace-review/cmp.py`) gives the same
+outcome on every tree, fix round 1: the same stories, or a refusal on both sides. Only the message
+prefix differs: BMAD writes `epic-x/tickets/…`, req2spec writes the file name.
+
+#### Order of findings
+
+1. `TR-NOT-LEAF` comes first. It does not parse TOML. It scans `tickets.toml` for an `[[epic]]` or
+   `[[initiative]]` line, and `tickets/` for a child container folder (like `load_tree` T 518 with
+   `epic_folders` T 461-469). So a broken `tickets.toml` cannot hide it.
+2. `TR-STALE` comes next, before `tickets/` is parsed, so it is still returned alone when the
+   tickets are broken too.
+3. Then `TR-BAD-TICKETS`, or the story checks: `TR-NO-TICKETS`, `TR-COVERS-DRIFT`, `TR-UNBOUND`,
+   `TR-NO-CONTEXT`.
+
+The CLI handles two cases without loading the task state: `TR-NOT-LEAF`, and `TR-STALE … not
+initialised` (there is no `state.json`). It prints them, or the JSON, exits 1, and writes no
+`story-binding.md`.
+
+`TR-NO-TICKETS` is reported when the epic has no stories at all: no `[[entry]]` and no leaf files.
+BMAD counts leaf files with no entry, so an epic with only leaf files is valid there.
 
 ### Fixture
 

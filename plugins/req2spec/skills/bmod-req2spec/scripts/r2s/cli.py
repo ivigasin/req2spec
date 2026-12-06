@@ -202,14 +202,19 @@ def _assemble(repo: Path, task_dir: Path) -> int:
     return 0
 
 
+def _print_findings(findings: list, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([{"code": f.code, "subject": f.subject, "detail": f.detail} for f in findings]))
+    else:
+        for f in findings:
+            print(tr.format_finding(f))
+
+
 def _trace(repo: Path, task_dir: Path, findings: list, as_json: bool) -> int:
     (task_dir / "story-binding.md").write_text(tr.render_binding(repo, task_dir, findings),
                                                encoding="utf-8", newline="\n")
-    if as_json:
-        print(json.dumps([{"code": f.code, "subject": f.subject, "detail": f.detail} for f in findings]))
-    elif findings:
-        for f in findings:
-            print(tr.format_finding(f))
+    if as_json or findings:
+        _print_findings(findings, as_json)
     else:
         n_props, n_stories = tr.summary_counts(repo, task_dir)
         print(f"trace clean: {n_props} properties, {n_stories} stories")
@@ -267,6 +272,10 @@ def main(argv: list[str] | None = None) -> int:
             findings = tr.trace(repo, task_dir)
         except tr.TicketsError as e:
             findings = [tr.Finding("TR-BAD-TICKETS", container.name, str(e))]
+        if not (task_dir / "state.json").is_file() or any(f.code == "TR-NOT-LEAF" for f in findings):
+            # no task state to refresh, or no task here at all: report, write nothing
+            _print_findings(findings, args.json)
+            return 1
     state = _load(task_dir, repo)
     if state is None:
         return 1

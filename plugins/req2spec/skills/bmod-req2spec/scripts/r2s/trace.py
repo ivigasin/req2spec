@@ -1,7 +1,9 @@
 """Story trace (design spec 16.6): every property of the task is bound by an active story.
 
-Ticket semantics mirror BMAD v7.2.0 `skills/method/bmod-method/scripts/tickets.py` (commit c978bf8).
-Each copied rule cites its line numbers there. Read-only: nothing here writes a file.
+Ticket semantics mirror BMAD v7.2.0 `skills/method/bmod-method/scripts/tickets.py` and
+`frontmatter.py` (commit c978bf8). Each copied rule cites its line numbers there (`T` = tickets.py,
+`F` = frontmatter.py). Where tickets.py refuses a tree, `load_stories` raises `TicketsError`.
+Read-only: nothing here writes a file.
 """
 from __future__ import annotations
 
@@ -11,18 +13,27 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import fm, paths, registry, state as st
+import yaml
 
-TICKETS = "tickets"                                   # tickets.py 80
-BREAKDOWN = "tickets.toml"                            # tickets.py 79
-LEAF_TYPES = ("story", "spike", "bug")                # tickets.py 72
-_ID_RE = re.compile(r"^[0-9A-Za-z]+$")                # tickets.py 76
-SUB_ID_RE = re.compile(r"^(.+)\.[0-9]+$")             # tickets.py 92
-STATE_OF = {                                          # tickets.py 61-71
+from . import paths, registry, state as st
+
+TICKETS = "tickets"                                   # T 80
+BREAKDOWN = "tickets.toml"                            # T 79
+TABLES = ("initiative", "epic", "entry")              # T 81
+STATUSES = ("draft", "ready-for-dev", "in-progress", "in-review", "built", "done", "blocked",
+            "dropped")                                # T 58
+STATES = ("backlog", "in-progress", "review", "done", "dropped")   # T 59
+STATE_OF = {                                          # T 61-71
     "": "backlog", "draft": "backlog", "ready-for-dev": "backlog", "in-progress": "in-progress",
     "blocked": "in-progress", "in-review": "review", "built": "review", "done": "done",
     "dropped": "dropped",
 }
+LEAF_TYPES = ("story", "spike", "bug")                # T 72
+CONTAINER_DIR_RE = re.compile(r"^(?:program|initiative|epic)-[^/]+$")   # T 73-74
+NAME_RE = re.compile(r"^(story|spike|bug)-(.+)\.md$")                    # T 75
+_ID_RE = re.compile(r"^[0-9A-Za-z]+$")                # T 76
+SUB_ID_RE = re.compile(r"^(.+)\.[0-9]+$")             # T 92
+_LIST_KEYS = ("covers", "after", "references", "notes", "okrs", "invariants", "context")   # T 241
 
 
 @dataclass(frozen=True)
@@ -46,13 +57,63 @@ class Finding:
 
 
 class TicketsError(ValueError):
-    """tickets/ cannot be read the way tickets.py reads it (tickets.py would refuse too)."""
+    """tickets.py would refuse this tree (its TicketError)."""
 
 
-# --- reading tickets/ (mirrors tickets.py load_folder / join_plans) ---------------------
+# --- frontmatter, as BMAD reads it -------------------------------------------------
+
+_FENCE = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)   # F 12
+
+
+def _split(text: str) -> str:
+    """F `split` (15-24): the YAML block; ValueError when there is none or it never closes."""
+    text = text.removeprefix("﻿")
+    opening = _FENCE.match(text)
+    if opening is None:
+        raise ValueError("document has no frontmatter")
+    closing = _FENCE.search(text, opening.end())
+    if closing is None:
+        raise ValueError("frontmatter is not terminated")
+    return text[opening.end():closing.start()]
+
+
+class _TypedLoader(yaml.SafeLoader):
+    """F 27-36: only null, `true`/`false` and whole numbers are typed; `1.10` and `yes` stay text."""
+
+
+_TypedLoader.yaml_implicit_resolvers = {
+    first: [(tag, rx) for tag, rx in resolvers if tag == "tag:yaml.org,2002:null"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_TypedLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|false)$"), list("tf"))
+_TypedLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"^-?(?:0|[1-9][0-9]*)$"),
+                                   list("-0123456789"))
+
+
+def _parse_frontmatter(text: str, where: str) -> dict:
+    """T `parse_frontmatter` (122-140) with F `load` (39-50, typed)."""
+    try:
+        block = _split(text)
+    except ValueError:
+        return {}
+    try:
+        data = yaml.load(block, Loader=_TypedLoader)
+    except yaml.YAMLError as e:                                               # T 131-139: one line
+        mark = getattr(e, "problem_mark", None)
+        at = f" at line {mark.line + 2}" if mark else ""
+        raise TicketsError(f"{where}: frontmatter is not valid YAML{at}: "
+                           f"{getattr(e, 'problem', None) or e}") from e
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise TicketsError(f"{where}: frontmatter is not `key: value` lines")
+    return {key: "" if value is None else value for key, value in data.items()}   # T 140
+
+
+# --- reading tickets/ -------------------------------------------------------------------
 
 def _id(value):
-    """tickets.py `_id` (266-275): a number, or letters and digits; digits alone are the number."""
+    """T `_id` (266-275): a number, or letters and digits; digits alone are the number."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -62,14 +123,9 @@ def _id(value):
     return None
 
 
-def _blank(value) -> bool:
-    # tickets.py parse_frontmatter (138) reads a null value as "", and treats "" as absent.
-    return value is None or value == ""
-
-
 def _str_list(value, where: str, field: str) -> list[str]:
-    """tickets.py `_str_list` (159-164)."""
-    if _blank(value):
+    """T `_str_list` (159-164)."""
+    if value in (None, ""):
         return []
     if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
         raise TicketsError(f"{where}: {field} must be a list of strings")
@@ -77,88 +133,149 @@ def _str_list(value, where: str, field: str) -> list[str]:
 
 
 def _override_str_list(meta: dict, key: str, fallback: list[str], where: str) -> list[str]:
-    """tickets.py `_override_str_list` (167-170): the leaf's list replaces the entry's unless absent or empty."""
-    if key not in meta or _blank(meta[key]):
+    """T `_override_str_list` (167-170): the leaf's list replaces the entry's unless absent or empty."""
+    if key not in meta or meta[key] in (None, ""):
         return fallback
     return _str_list(meta[key], where, key)
 
 
-def _breakdown(tdir: Path) -> dict:
-    f = tdir / BREAKDOWN
-    if not f.is_file():
+def _one_of(value, allowed: tuple, where: str, field: str):
+    """T `_one_of` (177-181)."""
+    if value not in ("", *allowed):
+        raise TicketsError(f"{where}: {field} {value!r} is not one of {', '.join(allowed)}")
+    return value
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig")         # T `read_text` 187-189
+
+
+def _tickets_dir(folder: Path) -> Path:
+    """T `tickets_dir` (192-204), including its refusal of the earlier layout (197-203)."""
+    if not (folder / f"{folder.name}.md").is_file() and not (folder / TICKETS).is_dir():
+        return folder
+    if (folder / BREAKDOWN).is_file() or any(
+            NAME_RE.match(p.name) or (CONTAINER_DIR_RE.match(p.name) and p.is_dir()) for p in folder.iterdir()):
+        raise TicketsError(f"{folder.name} uses the earlier layout, its tickets beside {folder.name}.md "
+                           f"instead of in {folder.name}/{TICKETS}/")
+    return folder / TICKETS
+
+
+def _breakdown(folder: Path) -> dict:
+    """T `load_breakdown` (221-263), with every refusal."""
+    path = _tickets_dir(folder) / BREAKDOWN
+    if not path.is_file():
         return {}
+    where = BREAKDOWN
     try:
-        return tomllib.loads(f.read_text(encoding="utf-8-sig"))   # utf-8-sig: tickets.py read_text 187-189
+        data = tomllib.loads(_read(path))
     except tomllib.TOMLDecodeError as e:
-        raise TicketsError(f"{BREAKDOWN}: {e}") from e
+        raise TicketsError(f"{where}: {e}") from e
+    floor = data.get("next_id", 0)                                            # T 230-232
+    if isinstance(floor, bool) or not isinstance(floor, int):
+        raise TicketsError(f"{where}: `next_id` must be a whole number")
+    kinds = [f"[[{t}]]" for t in TABLES if t in data]                        # T 233-235
+    if len(kinds) > 1:
+        raise TicketsError(f"{where}: a breakdown holds one kind of table, not {' and '.join(kinds)}")
+    for table in TABLES:
+        rows = data.get(table, [])
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):   # T 237-239
+            raise TicketsError(f"{where}: write `[[{table}]]` tables, one per {table}")
+        for r in rows:
+            for key in _LIST_KEYS:                                            # T 240-243
+                if not isinstance(r.get(key, []), list):
+                    raise TicketsError(f"{where}: `{key}` must be a list")
+            r["id"] = _id(r.get("id"))                                        # T 244-246
+            if r["id"] is None:
+                raise TicketsError(f"{where}: every {table} needs an `id`: a number, or letters and digits")
+            if table == "entry":                                              # T 247-254
+                for a in r.get("after", []):
+                    if isinstance(a, bool) or not isinstance(a, (int, str)):
+                        raise TicketsError(f"{where}: entry {r['id']} `after` {a!r} is not an id")
+            else:                                                             # T 255-263
+                if not isinstance(r.get("slug"), str) or not r["slug"]:
+                    raise TicketsError(f"{where}: {table} {r['id']} needs a `slug`")
+                for a in r.get("after", []):
+                    if not isinstance(a, dict) or (_id(a.get(table)) is None and not isinstance(a.get(table), str)):
+                        raise TicketsError(f"{where}: an {table}'s `after` takes tables")
+    return data
 
 
-def _frontmatter(path: Path) -> dict:
-    try:
-        meta, _ = fm.split(path.read_text(encoding="utf-8-sig"))
-    except ValueError as e:
-        raise TicketsError(f"{path.name}: {e}") from e
-    return meta
-
-
-def _state(tracker_status, status) -> str:
-    # tickets.py 403 (leaf) and 455 (plan): `tracker_status or STATE_OF[status]`.
-    # An unknown plan status reads as blocked (448-452); an unknown leaf status is refused (400).
-    return str(tracker_status or "") or STATE_OF.get(str(status or ""), "in-progress")
+def _list(value, where: str) -> list:
+    """T `_list` (151-156), used for `after`."""
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise TicketsError(f"{where}: after must be a list")
+    return value
 
 
 def load_stories(repo: Path, container: Path) -> list[Story]:
-    """Every ticket of `<container>/tickets/`, in tickets.py order: entries, unlisted leaves, stray leaves."""
-    tdir = container / TICKETS
+    """Every ticket of the container, as T `load_folder` (307-425) reads them, then `join_plans`.
+
+    Not mirrored: the `after` graph (T `_resolve` 558-645, `_check_cycles` 647-672), sibling epic
+    folders and the container file (`load_container` 278-299). None of them changes a binding;
+    `tickets.py trace` reports them, and it must be clean too (design spec 16.6)."""
     rows: dict = {}
-    for e in _breakdown(tdir).get("entry", []) or []:              # tickets.py 312-358
-        n = _id(e.get("id"))
-        if n is None:
-            raise TicketsError(f"{BREAKDOWN}: every entry needs an `id`")
-        if n in rows:
+    for e in _breakdown(container).get("entry", []):                           # T 314
+        n, kind = e["id"], e.get("type")
+        if kind not in LEAF_TYPES:                                            # T 316-317
+            raise TicketsError(f"{BREAKDOWN}: entry {n} type {kind!r} is not one of {', '.join(LEAF_TYPES)}")
+        if n in rows:                                                         # T 318-319
             raise TicketsError(f"{BREAKDOWN}: two entries with id {n}")
         covers = [str(c) for c in e.get("covers", [])]
-        rows[n] = {"id": n, "file": None, "title": str(e.get("title", "")),
+        rows[n] = {"id": n, "file": None, "title": str(e.get("title", "")),  # T 320-353
                    "covers": covers, "entry_covers": covers, "file_covers": None,
                    "invariants": [str(v) for v in e.get("invariants", [])],
                    "context": [str(v) for v in e.get("context", [])],
                    "tracker_status": "", "state": "planned"}
+        _list(e.get("after"), f"{BREAKDOWN} entry {n}")                       # T 351
     unlisted: dict = {}
     stray: list = []
     plans: list[tuple[str, dict]] = []
     seen: dict = {}
-    for path in sorted(tdir.glob("*.md")) if tdir.is_dir() else []:   # tickets.py 362
-        meta = _frontmatter(path)
-        if meta.get("type") not in LEAF_TYPES:                    # tickets.py 367-370: plans are any
-            if "ticket" in meta:                                  # non-leaf file with a `ticket` key
+    tdir = _tickets_dir(container)
+    for path in sorted(tdir.glob("*.md")):                                   # T 356
+        text = _read(path)
+        meta = _parse_frontmatter(text, path.name)
+        if not meta and text.startswith("---") and NAME_RE.match(path.name):   # T 359-360
+            raise TicketsError(f"{path.name}: frontmatter does not close")
+        if meta.get("type") not in LEAF_TYPES:                                # T 361-363: plans are any
+            if "ticket" in meta:                                              # non-leaf file with `ticket`
                 plans.append((path.name, meta))
             continue
+        status = _one_of(meta.get("status", ""), STATUSES, path.name, "status")          # T 364
+        tracker_status = _one_of(meta.get("tracker_status", ""), STATES, path.name,
+                                 "tracker_status")                                     # T 365
         n = _id(meta.get("id"))
-        if n is not None:                                         # tickets.py 373-377
+        if n is not None:                                                     # T 367-371
             if n in seen:
                 raise TicketsError(f"{seen[n]} and {path.name} share the id {n}")
             seen[n] = path.name
         row = rows.get(n) if n is not None else None
-        if row is None:                                           # tickets.py 378-397: unlisted leaf
+        if row is None:                                                       # T 373-391: unlisted leaf
             row = {"id": n, "covers": [], "entry_covers": None, "invariants": [], "context": [],
                    "title": ""}
-            (stray.append(row) if n is None else unlisted.__setitem__(n, row))
-        where = path.name
+            if n is None:
+                stray.append(row)
+            else:
+                unlisted[n] = row
         file_covers = [str(c) for c in meta["covers"]] if isinstance(meta.get("covers"), list) else None
-        tracker_status = str(meta.get("tracker_status") or "")
-        row.update({                                              # tickets.py 398-421
+        row.update({                                                          # T 395-419
             "file": path.name,
-            "title": str(meta.get("title") or row["title"]),
+            "title": str(meta.get("title", "") or row["title"]),
             "tracker_status": tracker_status,
-            "state": _state(tracker_status, meta.get("status")),
+            "state": tracker_status or STATE_OF[status],                      # T 403
             "file_covers": file_covers,
-            "covers": file_covers if file_covers is not None else row["covers"],
-            "invariants": _override_str_list(meta, "invariants", row["invariants"], where),
-            "context": _override_str_list(meta, "context", row["context"], where),
+            "covers": file_covers if file_covers is not None else row["covers"],   # T 408-409
+            "okrs": _override_str_list(meta, "okrs", [], path.name),           # T 410-412
+            "invariants": _override_str_list(meta, "invariants", row["invariants"], path.name),
+            "context": _override_str_list(meta, "context", row["context"], path.name),
         })
-    out = (list(rows.values())
+        _list(meta.get("after", []), path.name)                               # T 420
+    out = (list(rows.values())                                                # T 421
            + [unlisted[n] for n in sorted(unlisted, key=lambda n: (isinstance(n, str), n))] + stray)
-    _join_plans(out, plans)
+    _join_plans(out, plans)                                                   # T 422
     return [Story(id=str(r["id"]) if r["id"] is not None else r["file"], title=r["title"],
                   covers=tuple(r["covers"]), invariants=tuple(r["invariants"]),
                   context=tuple(r["context"]), dropped=r["state"] == "dropped", file=r["file"],
@@ -168,29 +285,30 @@ def load_stories(repo: Path, container: Path) -> list[Story]:
 
 
 def _join_plans(rows: list[dict], plans: list[tuple[str, dict]]) -> None:
-    """tickets.py `join_plans` (428-458): a plan's status sets the state of the row its `ticket` names,
-    by entry id, else by leaf file stem; a plan naming nothing is skipped."""
-    joined: dict[int, str] = {}
+    """T `join_plans` (428-458): a plan's status sets the state of the row its `ticket` names."""
     for name, meta in plans:
         ticket = meta["ticket"]
         row = None
-        if _id(ticket) is not None:
+        if _id(ticket) is not None:                                           # T 436-438: by id
             ticket = _id(ticket)
             row = next((r for r in rows if r["id"] == ticket), None)
-        if row is None and isinstance(ticket, str) and ticket:
+        if row is None and isinstance(ticket, str) and ticket:                # T 439-440: by leaf stem
             row = next((r for r in rows if r["file"] == f"{ticket}.md"), None)
-        if row is None:
+        if row is None:                                                       # T 441-445: skipped
             continue
-        if id(row) in joined:
-            raise TicketsError(f"{joined[id(row)]} and {name} are both plans for ticket {ticket!r}")
-        joined[id(row)] = name
-        row["state"] = _state(row["tracker_status"] if row["file"] else "", meta.get("status"))
+        if "plan" in row:                                                     # T 446-447
+            raise TicketsError(f"{row['plan']} and {name} are both plans for ticket {ticket!r}")
+        status = str(meta.get("status", "") or "")                            # T 448
+        if status not in ("", *STATUSES):                                     # T 452-456: reads as blocked
+            status = "blocked"
+        row["plan"] = name
+        row["state"] = row["tracker_status"] or STATE_OF[status]              # T 457
 
 
 # --- binding ---------------------------------------------------------------------
 
 def norm_ctx_path(raw: str) -> str:
-    """tickets.py `_norm_ctx_path` (2248-2254)."""
+    """T `_norm_ctx_path` (2248-2254)."""
     cleaned = raw.strip().replace("\\", "/")
     if cleaned.startswith("{project-root}/"):
         cleaned = cleaned[len("{project-root}/"):]
@@ -200,7 +318,7 @@ def norm_ctx_path(raw: str) -> str:
 
 
 def _resolves_to(item: str, base: str) -> bool:
-    """tickets.py `_resolve_declared_id` (2193-2199): `X` or `X.n` names `X`."""
+    """T `_resolve_declared_id` (2193-2199) with `SUB_ID_RE` (92): `X` or `X.n` names `X`."""
     if item == base:
         return True
     m = SUB_ID_RE.match(item)
@@ -235,20 +353,38 @@ def _stale(repo: Path, task_dir: Path) -> Finding | None:
     return None
 
 
-def _leaf_kind(container: Path) -> str | None:
-    data = _breakdown(container / TICKETS)
-    for kind in ("epic", "initiative"):
-        if kind in data:
-            return kind
+_PARENT_TABLE_RE = re.compile(r"^[ \t]*\[\[[ \t]*(epic|initiative)[ \t]*\]\]", re.M)
+
+
+def _parent_kind(container: Path) -> str | None:
+    """`epic` or `initiative` when the container holds child containers, else None.
+
+    A text scan, not a TOML parse, so it cannot fail: TR-NOT-LEAF is decided before staleness,
+    and a broken tickets.toml must not hide TR-STALE. Like T `load_tree` (518, `epic_folders` 461-469), a child
+    container folder in tickets/ counts as well as an `[[epic]]` / `[[initiative]]` table."""
+    tdir = container / TICKETS
+    f = tdir / BREAKDOWN
+    if f.is_file():
+        m = _PARENT_TABLE_RE.search(f.read_text(encoding="utf-8-sig", errors="replace"))
+        if m:
+            return m.group(1)
+    if tdir.is_dir():
+        for d in sorted(tdir.iterdir()):
+            m = CONTAINER_DIR_RE.match(d.name)
+            if m and d.is_dir() and (d / f"{d.name}.md").is_file():
+                return d.name.split("-", 1)[0]
     return None
 
 
 def trace(repo: Path, task_dir: Path) -> list[Finding]:
+    """Findings in order: TR-NOT-LEAF, TR-STALE (each returned alone), then the story checks.
+
+    Raises TicketsError where tickets.py would refuse the tree (the CLI reports TR-BAD-TICKETS)."""
     container = task_dir.parent
-    kind = _leaf_kind(container)
+    kind = _parent_kind(container)
     if kind is not None:
         return [Finding("TR-NOT-LEAF", container.name,
-                        f"{TICKETS}/{BREAKDOWN} holds [[{kind}]]: stories live in child containers; "
+                        f"{container.name} holds {kind} containers: stories live in child containers; "
                         "run req2spec per child")]
     stale = _stale(repo, task_dir)
     if stale is not None:
@@ -256,9 +392,9 @@ def trace(repo: Path, task_dir: Path) -> list[Finding]:
     stories = load_stories(repo, container)
     if not stories:
         return [Finding("TR-NO-TICKETS", container.name, f"no [[entry]] in {TICKETS}/{BREAKDOWN}")]
-    active = [s for s in stories if not s.dropped]             # tickets.py 2292
+    active = [s for s in stories if not s.dropped]             # T 2292
     findings: list[Finding] = []
-    for s in active:                                           # tickets.py 2311-2315: covers_drift
+    for s in active:                                           # T 2314-2318: covers_drift
         if (s.entry_covers is not None and s.file_covers is not None
                 and sorted(s.entry_covers) != sorted(s.file_covers)):
             findings.append(Finding("TR-COVERS-DRIFT", s.id,

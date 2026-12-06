@@ -8,7 +8,7 @@ import pytest
 from conftest import SHOP, SHOP_CONTAINER
 from r2s import paths
 from r2s.gate import approve
-from r2s.trace import Finding, load_stories, trace
+from r2s.trace import Finding, TicketsError, load_stories, trace
 
 # `traced` builds on `gated3`: git signing and ssh-keygen
 pytestmark = pytest.mark.tool
@@ -93,8 +93,15 @@ def test_tr_unbound_invariant(traced):
 
 
 def test_dropped_story_does_not_bind(traced):
-    edit_entry(traced, 1, invariants=[])        # story 3 still lists INV-1 but is dropped by its plan
-    assert any(f.code == "TR-UNBOUND" and f.subject == "INV-1" for f in trace(traced.repo, traced.task_dir))
+    # a tree where story 3 is the only story that lists INV-1
+    edit_entry(traced, 1, invariants=[])
+    edit_entry(traced, 3, context=[SPEC_REL])
+    plan_file = traced.tickets / "story-old-flow-plan.md"
+    kept = plan_file.read_text()
+    plan_file.unlink()                          # story 3 active: it binds INV-1
+    assert trace(traced.repo, traced.task_dir) == []
+    plan_file.write_text(kept)                  # story 3 dropped by its plan: INV-1 has no binder left
+    assert unbound(traced) == ["INV-1"]
 
 
 @pytest.mark.parametrize("registry_edit", [lambda s: s.replace("- id: E01-REQ-03\n", "- id: E01-REQ-03.2\n")])
@@ -110,6 +117,10 @@ def test_leaf_file_overrides_bindings(traced):
     edit_entry(traced, 1, invariants=[])
     leaf(traced, "story-pay.md", 1, "invariants: [INV-1]")
     assert trace(traced.repo, traced.task_dir) == []
+    # replace, not union: the entry's INV-1 is gone once the leaf lists only INV-2
+    edit_entry(traced, 1, invariants=["INV-1"])
+    leaf(traced, "story-pay.md", 1, "invariants: [INV-2]")
+    assert unbound(traced) == ["INV-1"]
 
 
 def test_leaf_file_drops_an_entry_id(traced):
@@ -158,7 +169,7 @@ def test_tr_stale_when_spec_edited(traced):
     before = (traced.task_dir / "state.json").read_bytes()
     findings = trace(traced.repo, traced.task_dir)
     assert [f.code for f in findings] == ["TR-STALE"]
-    assert "1" in findings[0].detail
+    assert findings[0] == Finding("TR-STALE", "epic-order-payment", "refresh invalidated steps 1-8")
     assert (traced.task_dir / "state.json").read_bytes() == before      # refresh ran on a copy
 
 
@@ -295,3 +306,89 @@ def test_cli_unreadable_tickets(traced):
     assert traced.cli("trace") == 1
     assert traced.cli.out.startswith("TR-BAD-TICKETS epic-order-payment: tickets.toml:")
     assert (traced.task_dir / "story-binding.md").is_file()
+
+
+# --- trees tickets.py refuses: TR-BAD-TICKETS, never fail open -------------------
+
+def _bad(t):
+    with pytest.raises(TicketsError):
+        trace(t.repo, t.task_dir)
+    assert t.cli("trace") == 1
+    assert t.cli.out.startswith("TR-BAD-TICKETS epic-order-payment: ")
+    assert len(t.cli.out.splitlines()) == 1
+
+
+def test_bad_unclosed_leaf_frontmatter(traced):
+    (traced.tickets / "story-pay.md").write_text("---\nid: 1\ntype: story\nstatus: dropped\n")
+    _bad(traced)
+
+
+def test_bad_unknown_leaf_status(traced):
+    leaf(traced, "story-pay.md", 1, "status: Dropped")
+    _bad(traced)
+
+
+def test_bad_unknown_tracker_status(traced):
+    leaf(traced, "story-pay.md", 1, "tracker_status: gone")
+    _bad(traced)
+
+
+@pytest.mark.parametrize("key", ["covers", "invariants", "context"])
+def test_bad_non_list_in_tickets_toml(traced, key):
+    edit_entry(traced, 1, **{key: "E01-REQ-01"})
+    _bad(traced)
+
+
+def test_bad_entry_type(traced):
+    edit_entry(traced, 1, type="epic")
+    _bad(traced)
+
+
+def test_bad_yaml_is_one_line(traced):
+    write_md(traced, "notes.md", ": : :")
+    _bad(traced)
+
+
+def test_stale_wins_over_bad_tickets(traced):
+    (traced.tickets / "tickets.toml").write_text("[[entry]\n")
+    (traced.task_dir / "01-glossary.md").write_text("# Glossary\n\nChanged.\n")
+    assert [f.code for f in trace(traced.repo, traced.task_dir)] == ["TR-STALE"]
+
+
+def test_not_leaf_needs_no_toml_parse(shop):
+    repo, _ = shop
+    initiative = repo / "out" / "initiative-shop"
+    (initiative / "tickets" / "tickets.toml").write_text("[[epic]]\nid = \n")    # broken TOML
+    assert [f.code for f in trace(repo, paths.run_dir(initiative))] == ["TR-NOT-LEAF"]
+
+
+# --- CLI without a task state ----------------------------------------------------
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_not_leaf(shop, capsys, as_json):
+    from conftest import CliHelper
+    repo, _ = shop
+    cli = CliHelper(repo, repo / "out" / "initiative-shop", capsys)
+    assert cli("trace", *(["--json"] if as_json else [])) == 1
+    if as_json:
+        (f,) = json.loads(cli.out)
+        assert f["code"] == "TR-NOT-LEAF" and f["subject"] == "initiative-shop"
+    else:
+        assert cli.out.startswith("TR-NOT-LEAF initiative-shop: ") and len(cli.out.splitlines()) == 1
+    assert not (cli.task_dir / "story-binding.md").exists()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_cli_not_initialised(shop, capsys, as_json):
+    from conftest import CliHelper
+    repo, container = shop
+    cli = CliHelper(repo, container, capsys)
+    assert not (cli.task_dir / "state.json").exists()
+    assert cli("trace", *(["--json"] if as_json else [])) == 1
+    want = {"code": "TR-STALE", "subject": "epic-order-payment", "detail": "not initialised"}
+    if as_json:
+        assert json.loads(cli.out) == [want]
+    else:
+        assert cli.out == "TR-STALE epic-order-payment: not initialised\n"
+    assert not (cli.task_dir / "story-binding.md").exists()
+    assert not (cli.task_dir / "state.json").exists()
