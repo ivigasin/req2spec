@@ -40,14 +40,18 @@ def check8(repo: Path, task_dir: Path) -> CheckResult:
     if not f.is_file():
         errors.append(f"S8-STALE {paths.rel(repo, f)} is missing; run assemble")
     else:
-        meta, body = fm.split(f.read_text(encoding="utf-8").replace("\r\n", "\n"))
-        if body != expected:
-            errors.append("S8-STALE the body differs from the generated text; run assemble")
-        elif list(meta.get("sources") or []) != assemble.requirement_sources(task_dir):
-            errors.append("S8-STALE the frontmatter sources differ from 00-requirements.md")
-        errors += _heading_errors(body)
-        main = body.split(APPENDIX_A)[0]
-        errors += [f"S8-FORMULA-IN-MAIN {p.id}" for p in props if p.formal and p.formal in main]
+        try:
+            meta, body = fm.split(f.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        except ValueError:
+            errors.append("S8-STALE bad frontmatter")
+        else:
+            if body != expected:
+                errors.append("S8-STALE the body differs from the generated text; run assemble")
+            elif list(meta.get("sources") or []) != assemble.requirement_sources(task_dir):
+                errors.append("S8-STALE the frontmatter sources differ from 00-requirements.md")
+            errors += _heading_errors(body)
+            main = body.split(APPENDIX_A)[0]
+            errors += [f"S8-FORMULA-IN-MAIN {p.id}" for p in props if p.formal and p.formal in main]
 
     out = run_souffle(PROGRAM, assemble.write_trace_facts(repo, task_dir))
     for rel, code in (("untraced_source", "S8-UNTRACED"), ("unowned_property", "S8-UNOWNED"),

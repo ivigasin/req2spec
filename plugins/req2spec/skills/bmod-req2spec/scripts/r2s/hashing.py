@@ -18,7 +18,10 @@ def _spec_bytes(task_dir: Path) -> bytes | None:
     f = paths.spec_path(task_dir)
     if not f.is_file():
         return None
-    meta, body = fm.split(f.read_text(encoding="utf-8"))
+    try:
+        meta, body = fm.split(f.read_text(encoding="utf-8"))
+    except ValueError:
+        return f.read_bytes()  # unparsable frontmatter: hash the raw file; check 8 reports it
     meta = {k: v for k, v in meta.items() if k not in SPEC_VOLATILE_KEYS}
     return fm.join(meta, body).encode("utf-8")
 

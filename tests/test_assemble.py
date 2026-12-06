@@ -151,7 +151,7 @@ def test_trace_facts_replaced_each_run(task_repo):
     from r2s.checks.step8 import check8
     assemble(*task_repo[:2])
     assert check8(*task_repo[:2]).ok
-    d = paths.registry_dir(task_repo[0]) / "facts" / "epic-order-payment" / "trace"
+    d = paths.registry_dir(task_repo[0]) / "facts" / "epic-order-payment" / ".trace"
     stale = d / "stale.facts"
     stale.write_text("x\n")
     assert check8(*task_repo[:2]).ok
@@ -209,10 +209,56 @@ def test_sync_status_writes_only_on_change(gated3, monkeypatch):
 
     from r2s import gate
     f = spec_path(gated3.task_dir)
-    before = f.read_bytes()
     state = load_state(gated3.task_dir)
     writes = []
     orig = Path.write_text
-    monkeypatch.setattr(Path, "write_text", lambda self, *a, **k: (writes.append(self), orig(self, *a, **k))[1])
-    gate.sync_status(gated3.repo, state.task, state)   # already draft
+    monkeypatch.setattr(Path, "write_text",
+                        lambda self, *a, **k: (writes.append(self), orig(self, *a, **k))[1])
+    before = f.read_bytes()
+    gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # already draft: no write
     assert f.read_bytes() == before and f not in writes
+    state.steps[8].status = Status.APPROVED
+    gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # state changed: one write
+    assert fm.split(f.read_text())[0]["status"] == "approved" and writes.count(f) == 1
+    gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # identical: no write
+    assert writes.count(f) == 1
+
+
+def _break_frontmatter(gated3):
+    f = spec_path(gated3.task_dir)
+    f.write_text("---\nstatus: [unclosed\n---\n## 1. Task and scope\n")
+    return f
+
+
+def test_bad_spec_frontmatter_status_command_survives(gated3):
+    f = _break_frontmatter(gated3)
+    raw = f.read_bytes()
+    assert gated3.cli("status") == 0, gated3.cli.err
+    assert "8 assembly      draft" in gated3.cli.out
+    assert f.read_bytes() == raw       # left untouched
+
+
+def test_bad_spec_frontmatter_check_8_reports_stale(gated3, monkeypatch):
+    from r2s.checks import CHECKS
+    from r2s.checks.step8 import check8
+    monkeypatch.setitem(CHECKS, 8, check8)
+    _break_frontmatter(gated3)
+    # step 8 was invalidated by the changed fingerprint: start it again, then check it
+    assert gated3.cli("start", "8") == 0, gated3.cli.err
+    assert gated3.cli("check", "8") == 1
+    assert "S8-STALE bad frontmatter" in gated3.cli.err
+
+
+def test_trace_facts_do_not_touch_a_variant_named_trace(task_repo):
+    from r2s import boundaries, paths
+    from r2s.assemble import write_trace_facts
+    repo, task_dir, _ = task_repo
+    variant = boundaries.Variant("trace", {"orders": ["order.status"]})
+    vdir = boundaries.write_facts(repo, "epic-order-payment", variant)
+    trace = write_trace_facts(repo, task_dir)
+    assert trace != vdir and trace.parent == vdir.parent
+    assert (vdir / "owns.facts").is_file() and (trace / "source.facts").is_file()
+    boundaries.write_facts(repo, "epic-order-payment", variant)
+    assert (trace / "source.facts").is_file()
+    write_trace_facts(repo, task_dir)
+    assert (vdir / "owns.facts").is_file()

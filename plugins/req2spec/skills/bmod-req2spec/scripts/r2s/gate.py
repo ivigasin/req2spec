@@ -336,7 +336,7 @@ def _set_spec_meta(task_dir: Path, **changes: str) -> None:
     try:
         meta, body = fm.split(f.read_text(encoding="utf-8"))
     except ValueError:
-        return  # malformed frontmatter: check 8 reports the file as stale
+        return  # unparsable frontmatter: leave the file untouched; check 8 reports S8-STALE
     if all(meta.get(k) == v for k, v in changes.items()):
         return
     f.write_text(fm.join({**meta, **changes}, body), encoding="utf-8", newline="\n")

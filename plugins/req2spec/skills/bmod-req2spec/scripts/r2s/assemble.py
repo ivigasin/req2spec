@@ -16,7 +16,7 @@ SCOPE_PART = "spec-parts/01-scope.md"
 STORY_BINDING = ("Stories are bound to these properties by BMAD. Run `req2spec.py trace`; "
                  "the result is in `story-binding.md` beside this file.")
 LOG_HEADER = "| Property | Tool | Command | Scope | Result |"
-TRACE_DIR = "trace"
+TRACE_DIR = ".trace"  # the variant-name regex rejects a leading dot, so no variant can collide
 
 
 class MissingPart(Exception):
@@ -230,7 +230,10 @@ def assemble(repo: Path, task_dir: Path) -> Path:
 def write_trace_facts(repo: Path, task_dir: Path) -> Path:
     """Datalog inputs of traceability.dl under <registry dir>/facts/<task>/trace/ (replaced each run)."""
     task = paths.task_name(task_dir.parent)
-    d = paths.registry_dir(repo) / "facts" / task / TRACE_DIR
+    base = (paths.registry_dir(repo) / "facts" / task).resolve()
+    d = base / TRACE_DIR
+    if d.resolve().parent != base:
+        raise ValueError(f"trace directory escapes {base}")
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)
