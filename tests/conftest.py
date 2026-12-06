@@ -54,3 +54,52 @@ def task_repo(reg_repo, project):
         state.steps[step.id].fingerprint = hashing.step_fingerprint(repo, task_dir, step)
     st.save_state(task_dir, state)
     return repo, task_dir, state
+
+
+class CliHelper:
+    """Runs `main` against one project/container and captures its output."""
+
+    def __init__(self, repo, container, capsys):
+        from r2s import paths
+        self.repo, self.container, self.capsys = repo, container, capsys
+        self.task_dir = paths.run_dir(container)
+        self.args = ["--project-root", str(repo), "--container", paths.rel(repo, container)]
+        self.out = self.err = ""
+
+    def __call__(self, *argv):
+        from r2s.cli import main
+        self.capsys.readouterr()
+        code = main([*self.args, *argv])
+        cap = self.capsys.readouterr()
+        self.out, self.err = cap.out, cap.err
+        return code
+
+    def write(self, name, text):
+        f = self.task_dir / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+
+    @property
+    def state(self):
+        from r2s import state
+        return state.load_state(self.task_dir)
+
+    @property
+    def journal(self):
+        from r2s import journal
+        return journal.read(self.task_dir)
+
+
+@pytest.fixture
+def cli(project, capsys):
+    helper = CliHelper(*project, capsys)
+    assert helper("init") == 0
+    return helper
+
+
+@pytest.fixture
+def passing(monkeypatch):
+    """Every registered check (steps 0-8) returns ok."""
+    from r2s.checks import CHECKS, CheckResult
+    for n in range(9):
+        monkeypatch.setitem(CHECKS, n, lambda repo, task_dir: CheckResult(True))

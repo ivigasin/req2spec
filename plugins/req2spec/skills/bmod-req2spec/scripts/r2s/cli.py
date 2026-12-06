@@ -1,0 +1,201 @@
+"""Gatekeeper CLI. Exit codes: 0 ok, 1 refused or check failed, 2 tool error, 3 usage error."""
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from . import journal, paths, state as st
+from .checks import CHECKS
+from .errors import ToolError
+from .hashing import step_fingerprint
+
+ACTOR = "agent"
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        print(f"{self.prog}: error: {message}", file=sys.stderr)
+        raise SystemExit(3)
+
+
+class _Usage(Exception):
+    pass
+
+
+def _err(msg: str) -> None:
+    print(msg, file=sys.stderr)
+
+
+def _step(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid step: {value!r}") from None
+    if n not in {s.id for s in st.STEPS}:
+        raise argparse.ArgumentTypeError(f"unknown step {n}")
+    return n
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = _Parser(prog="req2spec")
+    p.add_argument("--project-root", help="default: git rev-parse --show-toplevel")
+    p.add_argument("--container", help="container folder, relative to the project root "
+                                       "(default: env REQ2SPEC_CONTAINER)")
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("init")
+    sub.add_parser("status")
+    for name in ("start", "check", "rollback"):
+        sub.add_parser(name).add_argument("n", type=_step)
+    return p
+
+
+def _project_root(arg: str | None) -> Path:
+    if arg:
+        root = Path(arg).resolve()
+        if not root.is_dir():
+            raise _Usage(f"project root not found: {arg}")
+        return root
+    p = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise _Usage("cannot determine project root; pass --project-root")
+    return Path(p.stdout.strip()).resolve()
+
+
+def _container(repo: Path, arg: str | None) -> Path:
+    raw = arg or os.environ.get("REQ2SPEC_CONTAINER")
+    if not raw:
+        raise _Usage("no container: pass --container or set REQ2SPEC_CONTAINER")
+    c = (repo / raw).resolve()
+    if not c.is_dir():
+        raise _Usage(f"container folder not found: {raw}")
+    if not paths.CONTAINER_RE.match(c.name):
+        raise _Usage(f"not a program-/initiative-/epic- container: {c.name}")
+    return c
+
+
+def _init(repo: Path, container: Path, task_dir: Path) -> int:
+    if (task_dir / "state.json").exists():
+        _err(f"already initialised: {paths.rel(repo, task_dir)}/state.json exists")
+        return 1
+    task = paths.task_name(container)
+    here = paths.rel(repo, container)
+    for f in sorted(paths.output_folder(repo).rglob("formal-spec-*/state.json")):
+        try:
+            other = st.load_state(f.parent)
+        except (ValueError, KeyError, OSError):
+            continue
+        if other.task == task and other.container != here:
+            _err(f"task name {task} already used by {other.container}")
+            return 1
+    task_dir.mkdir(parents=True, exist_ok=True)
+    st.save_state(task_dir, st.new_state(task, here))
+    return 0
+
+
+def _load(task_dir: Path, repo: Path) -> st.TaskState | None:
+    if not (task_dir / "state.json").is_file():
+        _err("not initialised: run init first")
+        return None
+    state = st.load_state(task_dir)
+    st.refresh(repo, task_dir, state)
+    st.save_state(task_dir, state)
+    return state
+
+
+def _status(state: st.TaskState) -> int:
+    for s in st.STEPS:
+        print(f"{s.id} {s.name:<13} {state.steps[s.id].status.value}")
+    return 0
+
+
+def _run_check(n: int, repo: Path, task_dir: Path):
+    """Return (result, exit_code); exit_code is None when a result was produced."""
+    fn = CHECKS.get(n)
+    if fn is None:
+        _err(f"no check registered for step {n}")
+        return None, 1
+    try:
+        return fn(repo, task_dir), None
+    except ToolError as e:
+        _err(str(e))
+        return None, 2
+
+
+def _start(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
+    ok, reason = st.can_start(state, n)
+    if not ok:
+        _err(reason)
+        return 1
+    if n > 0:
+        result, code = _run_check(n - 1, repo, task_dir)
+        if code is not None:
+            return code
+        if not result.ok:
+            _err(f"step {n - 1} no longer passes")
+            for line in result.errors:
+                _err(line)
+            return 1
+    state.steps[n].status = st.Status.DRAFT
+    st.save_state(task_dir, state)
+    journal.append(task_dir, ACTOR, "start", step=n)
+    return 0
+
+
+def _check(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
+    ss = state.steps[n]
+    if ss.status is st.Status.NOT_STARTED:
+        _err(f"step {n} is {ss.status.value}; start it first")
+        return 1
+    result, code = _run_check(n, repo, task_dir)
+    if code is not None:
+        return code
+    for line in result.info:
+        print(line)
+    if not result.ok:
+        for line in result.errors:
+            _err(line)
+        return 1
+    fp = step_fingerprint(repo, task_dir, st.STEPS[n])
+    if fp is None:
+        _err(f"no outputs for step {n}")
+        return 1
+    keep = ss.status is st.Status.APPROVED and ss.fingerprint == fp
+    ss.fingerprint = fp
+    ss.status = st.Status.APPROVED if keep else st.Status.VERIFIED
+    st.save_state(task_dir, state)
+    journal.append(task_dir, ACTOR, "check", step=n, fingerprint=fp)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    try:
+        args = _build_parser().parse_args(argv)
+    except SystemExit as e:
+        return e.code if isinstance(e.code, int) else 0
+    try:
+        repo = _project_root(args.project_root)
+        container = _container(repo, args.container)
+    except _Usage as e:
+        _err(f"usage error: {e}")
+        return 3
+    paths.export_tool_env(repo)
+    task_dir = paths.run_dir(container)
+    if args.command == "init":
+        return _init(repo, container, task_dir)
+    state = _load(task_dir, repo)
+    if state is None:
+        return 1
+    if args.command == "status":
+        return _status(state)
+    if args.command == "start":
+        return _start(repo, task_dir, state, args.n)
+    if args.command == "check":
+        return _check(repo, task_dir, state, args.n)
+    st.invalidate_from(state, args.n)
+    st.save_state(task_dir, state)
+    journal.append(task_dir, ACTOR, "rollback", step=args.n)
+    return 0
