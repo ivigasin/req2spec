@@ -737,3 +737,22 @@ PreToolUse:Edit hook error: req2spec: /private/tmp/claude-501/r2s-live/proj-b/_b
 The file's SHA-1 was `b8f8d45e…` before and after both runs. In a first combined run, after the
 approve refusal, the model declined the state edit on its own. The edit was then run alone so that the
 hook was what refused it.
+
+## Gate approval: signatures and key validity
+
+`req2spec approve` does not call `git verify-commit` or `git verify-tag`. It reads every commit, tree,
+blob and tag it trusts through `git cat-file --batch`, re-hashes them in Python (git does not
+re-hash loose objects on read), and runs the pinned `ssh-keygen -Y find-principals` / `-Y verify -n git`
+on those verified bytes. The decision is ssh-keygen's exit status; the trusted key is matched by
+hashing the key blob from the signers file (`SHA256:` + unpadded base64 of its SHA-256), never by
+reading a fingerprint from ssh-keygen's output. Principals in `.req2spec/allowed_signers` must be plain
+text: quotes, whitespace and control characters are refused.
+
+Key validity (`valid-after` / `valid-before` options) is checked against **today**, not against the
+time a commit was signed (no `-Overify-time`). When a listed key expires, every historical signers
+commit signed with it stops verifying and approval is refused. Committing a new signers file signed
+with a still-valid listed key rotates the key for future changes, but it does **not** repair history:
+the gate re-verifies every past signers commit against its parent's file on each approval, and that
+parent still lists the expired key. So do not put `valid-before` on keys in `allowed_signers`; retire a
+key by removing its line in a commit signed by another listed key. A commit that re-creates the file
+after it was deleted must be signed by the trusted key itself.

@@ -1,6 +1,8 @@
 """Architect gates: summary text and approval through a signed git tag (design spec sections 10-11)."""
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -21,7 +23,10 @@ from .hashing import step_fingerprint
 GATES: dict[int, int] = {1: 3, 2: 4, 3: 8}
 SIGNERS = ".req2spec/allowed_signers"
 
-_GOOD_SIG = re.compile(r'Good "git" signature for (\S+) with \S+ key (\S+)')
+# ssh-keygen's success line; like git, the principal runs up to the LAST " with ". Only a sanity
+# check: decisions come from exit status, and no fingerprint is ever taken from this text.
+_GOOD_SIG = re.compile(r'^Good "git" signature for (.+) with (\S+) key (\S+)$', re.M)
+TRUSTED_PRINCIPAL = "req2spec-trusted"
 
 
 def _which(name: str) -> str | None:
@@ -294,6 +299,8 @@ class _Objects:
             nul = raw.find(b"\0", sp + 1) if sp >= 0 else -1
             if nul < 0 or nul + 1 + self.rawlen > len(raw):
                 raise GateError(f"object {tree[:12]} is a malformed tree")
+            if not re.fullmatch(rb"[0-7]{5,6}", raw[i:sp]):
+                raise GateError(f"object {tree[:12]} is a malformed tree (bad mode)")
             if raw[sp + 1:nul] == name:
                 if found:
                     raise GateError(f"object {tree[:12]} is a malformed tree (duplicate entry)")
@@ -323,7 +330,9 @@ class _Objects:
     def content(self, entry: tuple[bytes, str], commit: str) -> bytes:
         if entry[0] not in _REGULAR:
             raise GateError(f"allowed_signers in commit {commit[:8]} is not a regular file")
-        return self.read(entry[1], "blob")
+        content = self.read(entry[1], "blob")
+        _check_principals(content, commit)
+        return content
 
     def signers(self, commit: str) -> bytes:
         e = self.signers_entry(commit)
@@ -393,54 +402,110 @@ def _commit_signature(raw: bytes, algo: str) -> tuple[bytes, bytes] | None:
     return b"\n".join(keep) + sep + body, b"\n".join(sigs[want]) + b"\n"
 
 
+_OTHER_SIGS = (b"-----BEGIN PGP SIGNATURE-----", b"-----BEGIN PGP MESSAGE-----",
+               b"-----BEGIN SIGNED MESSAGE-----")
+
+
 def _tag_signature(raw: bytes) -> tuple[bytes, bytes] | None:
-    """(signed payload, SSH signature) of verified tag bytes; exactly one signature block."""
+    """(signed payload, SSH signature) of verified tag bytes: exactly one SSH signature block and
+    no other signature marker anywhere (git would split at a later marker of any kind)."""
     marker = b"\n" + _SSH_SIG.encode()
     i = raw.find(marker)
-    if i < 0 or raw.find(marker, i + 1) >= 0 or b"-----BEGIN PGP" in raw[i:]:
+    if i < 0 or raw.find(marker, i + 1) >= 0 or any(m in raw for m in _OTHER_SIGS):
         return None
     return raw[:i + 1], raw[i + 1:]
 
 
-def _ssh_verify(keygen: str, payload: bytes, sig: bytes, allowed: bytes) -> tuple[str, str] | None:
-    """(principal, key fingerprint) when `sig` over `payload` is good for a key in `allowed`.
+# --- allowed_signers lines ----------------------------------------------------
 
-    Runs ssh-keygen the way git does (find-principals, then verify in namespace "git"), but on the
-    hash-verified bytes the gate read itself."""
+_KEY_TYPE = re.compile(r"(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)"
+                       r"|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)(-cert-v01@openssh\.com)?")
+_PRINCIPALS = re.compile(r"[\x21-\x7e]+")
+
+
+def _key_lines(content: bytes):
+    """(line number, text) of every non-blank, non-comment line of an allowed_signers file."""
+    for n, line in enumerate(content.decode("utf-8", "replace").split("\n"), 1):
+        text = line.strip(" \t\r")
+        if text and not text.startswith("#"):
+            yield n, text
+
+
+def _check_principals(content: bytes, commit: str) -> None:
+    """Principals may not contain quotes, whitespace or control characters: ssh-keygen echoes them
+    into its output, and a quoted principal was used to forge a fingerprint there."""
+    for n, text in _key_lines(content):
+        principals = re.split(r"[ \t]", text, maxsplit=1)[0]
+        if (not _PRINCIPALS.fullmatch(principals) or '"' in principals or "'" in principals
+                or any(ord(c) < 0x20 or ord(c) == 0x7f for c in text if c != "\t")):
+            raise GateError(f"allowed_signers in commit {commit[:8]} line {n}: principals must be "
+                            "plain text without quotes, whitespace or control characters")
+
+
+def _fingerprint(b64: str) -> str | None:
+    try:
+        blob = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+def _trusted_only(content: bytes, trusted: str) -> bytes:
+    """A fresh allowed_signers holding only the trusted key (by its own hash) under a fixed principal."""
+    for _, text in _key_lines(content):
+        tokens = text.split()
+        for i, t in enumerate(tokens[:-1]):
+            if _KEY_TYPE.fullmatch(t) and "cert" not in t and _fingerprint(tokens[i + 1]) == trusted:
+                return f"{TRUSTED_PRINCIPAL} {t} {tokens[i + 1]}\n".encode()
+    return b""
+
+
+def _ssh_keygen_run(cmd: list[str], data: bytes | None = None):
+    try:
+        return subprocess.run(cmd, input=data, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ToolError(f"ssh-keygen: not usable: {e}") from e
+
+
+def _ssh_check(keygen: str, payload: bytes, sig: bytes, allowed: bytes,
+               principal: str | None = None) -> str | None:
+    """The principal `sig` over `payload` is good for, per `allowed`, or None.
+
+    Runs ssh-keygen the way git does (find-principals, then verify in namespace "git") on the
+    hash-verified bytes the gate read itself. The decision is ssh-keygen's exit status; the
+    principal comes from find-principals (or is given), never parsed out of the "Good" line."""
     with tempfile.TemporaryDirectory() as td:
         a, s = Path(td) / "allowed_signers", Path(td) / "payload.sig"
         a.write_bytes(allowed)
         s.write_bytes(sig)
-        try:
-            found = subprocess.run([keygen, "-Y", "find-principals", "-f", str(a), "-s", str(s)],
-                                   capture_output=True, timeout=60)
+        if principal is None:
+            found = _ssh_keygen_run([keygen, "-Y", "find-principals", "-f", str(a), "-s", str(s)])
             if found.returncode != 0:
                 return None
-            for principal in found.stdout.decode(errors="replace").splitlines():
-                if not principal.strip():
-                    continue
-                r = subprocess.run([keygen, "-Y", "verify", "-n", "git", "-f", str(a),
-                                    "-I", principal.strip(), "-s", str(s)],
-                                   input=payload, capture_output=True, timeout=60)
-                m = _GOOD_SIG.search((r.stdout + r.stderr).decode(errors="replace"))
-                if r.returncode == 0 and m:
-                    return m.group(1), m.group(2)
-        except (OSError, subprocess.SubprocessError) as e:
-            raise ToolError(f"ssh-keygen: not usable: {e}") from e
+            candidates = [p.strip() for p in found.stdout.decode(errors="replace").splitlines()]
+        else:
+            candidates = [principal]
+        for p in filter(None, candidates):
+            r = _ssh_keygen_run([keygen, "-Y", "verify", "-n", "git", "-f", str(a), "-I", p,
+                                 "-s", str(s)], payload)
+            m = _GOOD_SIG.search((r.stdout + r.stderr).decode(errors="replace"))
+            if r.returncode == 0 and m and m.group(1) == p:
+                return p
     return None
 
 
-def _verify_commit(g: _Git, objs: _Objects, sha: str, allowed: bytes) -> tuple[str, str] | None:
+def _verify_commit(g: _Git, objs: _Objects, sha: str, allowed: bytes,
+                   principal: str | None = None) -> str | None:
     split = _commit_signature(objs.read(sha, "commit"), objs.algo)
-    return _ssh_verify(g.keygen, *split, allowed) if split else None
+    return _ssh_check(g.keygen, *split, allowed, principal) if split and allowed else None
 
 
 def _verify_root(g: _Git, objs: _Objects, sha: str, entry, trusted: str) -> None:
     bad = GateError(f"allowed_signers root commit {sha[:8]} not signed by the trusted key")
     if entry is None:
         raise bad
-    res = _verify_commit(g, objs, sha, objs.content(entry, sha))
-    if not res or res[1] != trusted:
+    allowed = _trusted_only(objs.content(entry, sha), trusted)
+    if not allowed or _verify_commit(g, objs, sha, allowed, TRUSTED_PRINCIPAL) != TRUSTED_PRINCIPAL:
         raise bad
 
 
@@ -460,7 +525,10 @@ def _verify_history(g: _Git, objs: _Objects, head: str, trusted: str) -> None:
         if base is None and e is not None:
             _verify_root(g, objs, c, e, trusted)
             continue
-        if base is None or not _verify_commit(g, objs, c, objs.content(base, ps[0])):
+        if base is None:
+            raise GateError(f"allowed_signers changed by unauthorized commit {c[:8]}: a merge that "
+                            "drops the file while its first parent has none")
+        if not _verify_commit(g, objs, c, objs.content(base, ps[0])):
             raise GateError(f"allowed_signers changed by unsigned or unauthorized commit {c[:8]}")
 
 
@@ -503,15 +571,15 @@ def _verify_tag(g: _Git, objs: _Objects, tag: str, gate: int, digest: str, allow
         raise GateError(f"no approval tag {tag}; run `req2spec summary {gate}`")
     raw = objs.read(oid, "tag")
     split = _tag_signature(raw)
-    res = _ssh_verify(g.keygen, *split, allowed) if split else None
-    if not res:
+    principal = _ssh_check(g.keygen, *split, allowed) if split else None
+    if not principal:
         raise GateError("signature not valid or signer not allowed")
     headers, _, body = split[0].partition(b"\n\n")
     if f"tag {tag}".encode() not in headers.split(b"\n"):
         raise GateError(f"tag object is not named {tag}")
     if body.rstrip(b"\n") != tag_message(gate, digest).encode():
         raise GateError(f"stale digest; run `req2spec summary {gate}` again")
-    return res[0]
+    return principal
 
 
 def approve(repo: Path, task_dir: Path, gate: int) -> str:

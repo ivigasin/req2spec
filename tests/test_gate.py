@@ -572,6 +572,71 @@ def test_h5_signers_change_in_merged_branch_needs_signature(gated):
         approve(gated.repo, gated.task_dir, 1)
 
 
+# --- principal text cannot forge the trusted fingerprint ----------------------
+
+def _forged_line(gated) -> str:
+    """A quoted principal that makes ssh-keygen print the trusted fingerprint before the real one."""
+    return f'"x with ED25519 key {gated.git.fingerprints["architect"]}" {gated.git.pubs["stranger"]}\n'
+
+
+def test_p1_quoted_principal_root_forgery_refused(gated):
+    gated.git.run("checkout", "-q", "--orphan", "evil")
+    _signers(gated).write_text(_forged_line(gated))
+    gated.git.commit_all("forged root", key="stranger")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="allowed_signers .*line 1"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_p1_quoted_principal_recreation_forgery_refused(gated):
+    f = _signers(gated)
+    f.unlink()
+    gated.git.commit_all("drop signers", key="architect")
+    f.write_text(_forged_line(gated))
+    gated.git.commit_all("re-create signers", key="stranger")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="allowed_signers .*line 1"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_p1_trusted_path_ignores_principal_text_even_without_validation(gated, monkeypatch):
+    """Defence in depth: with the principal check disabled, the root is still refused."""
+    monkeypatch.setattr(gate_mod, "_check_principals", lambda content, commit: None)
+    gated.git.run("checkout", "-q", "--orphan", "evil")
+    _signers(gated).write_text(_forged_line(gated))
+    gated.git.commit_all("forged root", key="stranger")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="root commit .* not signed by the trusted key"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+@pytest.mark.parametrize("principal", ['"arch itect"', "arch\x01itect", "'architect'"])
+def test_p2_bad_principal_refused(gated, principal):
+    f = _signers(gated)
+    f.write_text(f.read_text() + f"{principal} {gated.git.pubs['stranger']}\n")
+    gated.git.commit_all("odd principal", key="architect")
+    _tag(gated)
+    with pytest.raises(GateError, match="allowed_signers .*line 2"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_p3_plain_principals_and_comments_still_work(gated):
+    f = _signers(gated)
+    f.write_text("# signers\n\n" + f.read_text()
+                 + f'stranger,s2 namespaces="git" {gated.git.pubs["stranger"]}\n')
+    gated.git.commit_all("add stranger", key="architect")
+    _tag(gated, key="stranger")
+    assert approve(gated.repo, gated.task_dir, 1) == "stranger"
+
+
+def test_p4_tag_with_extra_signature_marker_refused(gated):
+    d = gate_digest(gated.repo, gated.task_dir, 1)
+    gated.git.sign_tag(tag_name(gated.task, 1, d),
+                       tag_message(1, d) + "\n-----BEGIN SIGNED MESSAGE-----")
+    with pytest.raises(GateError, match="signature not valid"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
 def test_h6_sha256_repository_objects_verified(tmp_path, monkeypatch):
     import os
     import subprocess
