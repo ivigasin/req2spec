@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -62,7 +63,7 @@ class _Git:
             raise ToolError("git: not found")
         self.keygen = _ssh_keygen()
 
-    def run(self, *args: str, allowed: Path | None = None, global_cfg: bool = False):
+    def run(self, *args: str, allowed: Path | None = None, env: dict | None = None):
         cfg = ["gpg.format=ssh", f"gpg.ssh.program={self.keygen}", "gpg.program=false",
                "gpg.x509.program=false", "core.commitGraph=false"]
         if allowed is not None:
@@ -71,7 +72,8 @@ class _Git:
         for c in cfg:
             cmd += ["-c", c]
         try:
-            return subprocess.run([*cmd, *args], capture_output=True, text=True, env=_env())
+            return subprocess.run([*cmd, *args], capture_output=True, text=True,
+                                  env=_env() if env is None else env)
         except OSError as e:
             raise ToolError(f"git: not usable: {e}") from e
 
@@ -173,6 +175,8 @@ def summary(repo: Path, task_dir: Path, gate: int) -> str:
     if gate in (2, 3):
         blocks.append(_block("Cross-cutting properties:", [f"- {k}" for k in _crosscutting(task_dir)]))
     tag, msg = tag_name(task, gate, digest), tag_message(gate, digest)
+    trusted = _read_trusted_key(_Git(repo)) or f"not set \u2014 run {TRUST_HINT}"
+    blocks.append(f"Trusted key: {trusted}\n")
     blocks.append(f"Digest: {digest}\n")
     blocks.append(f'To approve:\ngit tag -s {tag} -m "{msg}"\n')
     return "\n".join(blocks)
@@ -193,13 +197,34 @@ def _require_full_history(g: _Git) -> None:
         raise GateError("repository uses grafts; approval needs real history")
 
 
+def _account_home() -> Path:
+    """The account's real home directory (never $HOME). Tests monkeypatch this function."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+TRUST_HINT = "git config --global req2spec.trustedKey <fingerprint>"
+
+
+def _read_trusted_key(g: _Git) -> str:
+    """First non-empty req2spec.trustedKey from the account's own git config files."""
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "HOME"}
+    home = _account_home()
+    for f in (home / ".gitconfig", home / ".config" / "git" / "config"):
+        if not f.is_file():
+            continue
+        p = g.run("config", "--file", str(f), "--no-includes", "--get", "req2spec.trustedKey",
+                  env=clean)
+        if p.returncode not in (0, 1):
+            raise ToolError(f"git config failed: {p.stderr.strip()}")
+        if p.stdout.strip():
+            return p.stdout.strip()
+    return ""
+
+
 def _trusted_key(g: _Git) -> str:
-    p = g.run("config", "--global", "--get", "req2spec.trustedKey")
-    key = p.stdout.strip()
-    if p.returncode not in (0, 1):
-        raise ToolError(f"git config failed: {p.stderr.strip()}")
+    key = _read_trusted_key(g)
     if not key:
-        raise GateError("no trusted key; run `git config --global req2spec.trustedKey <fingerprint>` once")
+        raise GateError(f"no trusted key; run `{TRUST_HINT}` once")
     return key
 
 

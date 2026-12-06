@@ -11,15 +11,16 @@ def isolate(monkeypatch, global_config: Path) -> None:
 
 
 class SignedRepo:
-    def __init__(self, root: Path, keys: dict[str, Path], global_config: Path):
+    def __init__(self, root: Path, keys: dict[str, Path], global_config: Path, home: Path):
         self.root = root
         self.keys = keys
         self.global_config = global_config
+        self.home = home
         self.fingerprints: dict[str, str] = {}
 
     def set_trusted_key(self, fingerprint: str | None) -> None:
         text = f"[req2spec]\n\ttrustedKey = {fingerprint}\n" if fingerprint else ""
-        self.global_config.write_text(text)
+        (self.home / ".gitconfig").write_text(text)
 
     def run(self, *git_args: str, check: bool = True) -> str:
         p = subprocess.run(["git", "-C", str(self.root), *git_args], capture_output=True,
@@ -60,15 +61,19 @@ def _fingerprint(path: Path) -> str:
 
 def make_repo(tmp_path: Path, monkeypatch=None) -> SignedRepo:
     global_config = tmp_path / "gitconfig-global"
+    global_config.write_text("")
+    home = tmp_path / "account-home"
+    home.mkdir()
     if monkeypatch is not None:
         isolate(monkeypatch, global_config)
+        monkeypatch.setattr("r2s.gate._account_home", lambda: home)
     root = tmp_path / "proj"
     root.mkdir()
     keydir = tmp_path / "keys"
     keydir.mkdir()
     keys = {name: keydir / name for name in ("architect", "stranger")}
     pubs = {name: _keygen(path) for name, path in keys.items()}
-    repo = SignedRepo(root, keys, global_config)
+    repo = SignedRepo(root, keys, global_config, home)
     repo.fingerprints = {name: _fingerprint(path) for name, path in keys.items()}
     repo.set_trusted_key(repo.fingerprints["architect"])
     repo.pubs = pubs

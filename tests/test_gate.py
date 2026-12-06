@@ -359,6 +359,9 @@ def test_n1_n2_every_git_call_is_pinned(gated, monkeypatch):
     for cmd, env in calls:
         assert "core.commitGraph=false" in cmd and "--no-replace-objects" in cmd
         assert any(c.startswith("gpg.ssh.program=/") for c in cmd) and "gpg.program=false" in cmd
+        if "--file" in cmd:  # trusted-key read: no GIT_* at all, no HOME
+            assert not [k for k in env if k.startswith("GIT_")] and "HOME" not in env
+            continue
         assert env["GIT_GRAFT_FILE"] == gate_mod.NO_GRAFTS
         assert env["GIT_NO_REPLACE_OBJECTS"] == "1" and "GIT_DIR" not in env
 
@@ -385,6 +388,60 @@ def test_d1_repo_local_trusted_key_does_not_count(gated):
     _tag(gated)
     with pytest.raises(GateError, match="no trusted key"):
         approve(gated.repo, gated.task_dir, 1)
+
+
+def _orphan_stranger_root(gated):
+    gated.git.run("checkout", "-q", "--orphan", "evil")
+    _signers(gated).write_text(f"stranger {gated.git.pubs['stranger']}\n")
+    gated.git.commit_all("fresh root", key="stranger")
+    _tag(gated, key="stranger")
+
+
+def test_r3_git_config_global_env_ignored(gated, tmp_path, monkeypatch):
+    evil = tmp_path / "evil-global"
+    evil.write_text(f"[req2spec]\n\ttrustedKey = {gated.git.fingerprints['stranger']}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(evil))
+    _orphan_stranger_root(gated)
+    with pytest.raises(GateError, match="root commit .* not signed by the trusted key"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_r3_git_config_global_env_does_not_break_happy_path(gated, tmp_path, monkeypatch):
+    evil = tmp_path / "evil-global"
+    evil.write_text(f"[req2spec]\n\ttrustedKey = {gated.git.fingerprints['stranger']}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(evil))
+    _tag(gated)
+    assert approve(gated.repo, gated.task_dir, 1) == "architect"
+
+
+def test_r3_home_env_ignored(gated, tmp_path, monkeypatch):
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    (fake_home / ".gitconfig").write_text(
+        f"[req2spec]\n\ttrustedKey = {gated.git.fingerprints['stranger']}\n")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_home))
+    _orphan_stranger_root(gated)
+    with pytest.raises(GateError, match="root commit .* not signed by the trusted key"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_r3_xdg_config_file_in_account_home_is_read(gated):
+    gated.git.set_trusted_key(None)
+    cfg = gated.git.home / ".config" / "git"
+    cfg.mkdir(parents=True)
+    (cfg / "config").write_text(
+        f"[req2spec]\n\ttrustedKey = {gated.git.fingerprints['architect']}\n")
+    _tag(gated)
+    assert approve(gated.repo, gated.task_dir, 1) == "architect"
+
+
+def test_r3_summary_shows_trusted_key(gated):
+    s = summary(gated.repo, gated.task_dir, 1)
+    assert f"Trusted key: {gated.git.fingerprints['architect']}\n\nDigest:" in s
+    gated.git.set_trusted_key(None)
+    s = summary(gated.repo, gated.task_dir, 1)
+    assert "Trusted key: not set \u2014 run git config --global req2spec.trustedKey <fingerprint>" in s
 
 
 def test_d1_wrong_trusted_key_refused(gated):
