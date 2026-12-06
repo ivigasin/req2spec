@@ -33,3 +33,24 @@ def reg_repo(project):
     shutil.copyfile(ROOT / "tests" / "fixtures" / "registry" / "properties.yaml",
                     dest / "properties.yaml")
     return repo
+
+
+@pytest.fixture
+def task_repo(reg_repo, project):
+    """`reg_repo` plus a task dir with steps 0-1 verified; returns (repo, task_dir, state)."""
+    from r2s import fm, hashing, paths, state as st
+
+    repo, container = project
+    epic = container / "epic-order-payment.md"
+    epic.write_text("# Epic\n\n- **INV-1 — Once:** The system shall charge once.\n")
+    task_dir = paths.run_dir(container)
+    task_dir.mkdir(parents=True)
+    (task_dir / "00-requirements.md").write_text(
+        fm.join({"sources": [paths.rel(repo, epic)]}, "# Requirements\n"))
+    (task_dir / "01-glossary.md").write_text("# Glossary\n")
+    state = st.new_state(paths.task_name(container), paths.rel(repo, container))
+    for step in st.STEPS[:2]:
+        state.steps[step.id].status = st.Status.VERIFIED
+        state.steps[step.id].fingerprint = hashing.step_fingerprint(repo, task_dir, step)
+    st.save_state(task_dir, state)
+    return repo, task_dir, state

@@ -1,0 +1,60 @@
+"""Step fingerprints: SHA-256 over the step's output files and projections."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from . import fm, paths, registry
+from .state import Step
+
+SPEC_VOLATILE_KEYS = ("status", "updated")
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _spec_bytes(task_dir: Path) -> bytes | None:
+    f = paths.spec_path(task_dir)
+    if not f.is_file():
+        return None
+    meta, body = fm.split(f.read_text(encoding="utf-8"))
+    meta = {k: v for k, v in meta.items() if k not in SPEC_VOLATILE_KEYS}
+    return fm.join(meta, body).encode("utf-8")
+
+
+def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
+    pairs: list[tuple[str, str]] = []
+    for out in step.outputs:
+        if out == "@sources":
+            req = task_dir / "00-requirements.md"
+            if not req.is_file():
+                return None
+            meta, _ = fm.split(req.read_text(encoding="utf-8"))
+            for src in meta.get("sources") or []:
+                f = repo / src
+                pairs.append((f"@sources:{src}", _sha(f.read_bytes()) if f.is_file() else "missing"))
+        elif out.startswith("@registry:"):
+            reg = registry.load_registry(repo)
+            task = paths.task_name(task_dir.parent)
+            pairs.append((out, _sha(registry.projection(reg, task, int(out.split(":")[1])))))
+        elif out == "@spec":
+            data = _spec_bytes(task_dir)
+            if data is None:
+                return None
+            pairs.append((out, _sha(data)))
+        elif out.endswith("/"):
+            d = task_dir / out
+            files = sorted(p for p in d.rglob("*") if p.is_file()) if d.is_dir() else []
+            if not files:
+                return None
+            pairs.extend((paths.rel(task_dir, p), _sha(p.read_bytes())) for p in files)
+        elif out.endswith("?"):
+            f = task_dir / out[:-1]
+            pairs.append((out[:-1], _sha(f.read_bytes()) if f.is_file() else "absent"))
+        else:
+            f = task_dir / out
+            if not f.is_file():
+                return None
+            pairs.append((out, _sha(f.read_bytes())))
+    return _sha("\n".join(f"{n}\t{h}" for n, h in sorted(pairs)).encode("utf-8"))
