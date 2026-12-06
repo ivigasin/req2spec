@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from . import fm, journal, paths, registry, state as st
+from . import documents, fm, journal, paths, registry, state as st
 from .errors import GateError, ToolError
 from .hashing import step_fingerprint
 
@@ -105,16 +105,8 @@ def tag_message(gate: int, digest: str) -> str:
 # --- summary ---------------------------------------------------------------
 
 def _assumption_ids(task_dir: Path) -> list[str]:
-    """A-ids defined under `## Answers` in 02-assumptions.md. Task 6 replaces this helper."""
-    f = task_dir / "02-assumptions.md"
-    if not f.is_file():
-        return []
-    text = f.read_text(encoding="utf-8")
-    m = re.search(r"^## Answers[ \t]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-    if not m:
-        return []
-    ids = re.findall(r"\*\*(A-\d{3})\*\*", m.group(1))
-    return sorted(set(ids))
+    """A-ids defined under `## Answers` in 02-assumptions.md."""
+    return sorted(documents.parse_assumptions(task_dir)[1])
 
 
 def _step3_properties(repo: Path, task: str) -> list[dict]:

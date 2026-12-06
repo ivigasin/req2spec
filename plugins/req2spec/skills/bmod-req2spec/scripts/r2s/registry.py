@@ -8,13 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from r2s.bmad_ids import ID_RE
 from r2s.paths import registry_dir
-
-# Copied verbatim from BMAD skills/method/bmod-method/scripts/tickets.py,
-# tag v7.2.0, lines 87-89 (DECLARED_ID_RE). Task 6 moves it to bmad_ids.py.
-DECLARED_ID_RE = re.compile(
-    r"^(?=[A-Z0-9.-]*[0-9])(?:[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]+)+|R[0-9]+[A-Za-z]?|(?!E2E\b)E[0-9]+[A-Za-z]?)(?:\.[0-9]+)?(?![0-9A-Za-z_-]|\.[0-9A-Za-z])"
-)
 
 KINDS = ("invariant", "ordering", "obligation")
 FORMAL_LANGS = ("alloy", "z3")
@@ -31,7 +26,7 @@ FIELDS_BY_STEP = {
 
 
 def is_property_id(s: str) -> bool:
-    m = DECLARED_ID_RE.match(s)
+    m = ID_RE.match(s)
     return bool(m) and m.end() == len(s)
 
 

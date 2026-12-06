@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import gate, journal, paths, state as st
+from . import bmad_ids, documents, gate, journal, paths, state as st
 from .checks import CHECKS
 from .errors import GateError, ToolError
 from .hashing import step_fingerprint
@@ -58,6 +58,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("init")
     sub.add_parser("status")
+    sub.add_parser("intake")
     for name in ("start", "check", "rollback"):
         sub.add_parser(name).add_argument("n", type=_step)
     for name in ("summary", "approve"):
@@ -164,6 +165,25 @@ def _start(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
     return 0
 
 
+def _intake(repo: Path, task_dir: Path, state: st.TaskState) -> int:
+    status = state.steps[0].status
+    if status is not st.Status.DRAFT:
+        _err(f"step 0 is {status.value}; intake needs it draft (start 0, or rollback 0)")
+        return 1
+    container = task_dir.parent
+    items, conflicts = bmad_ids.collect(repo, container)
+    if conflicts:
+        for line in conflicts:
+            _err(f"S0-CONFLICT {line}")
+        return 1
+    n_sources = len(bmad_ids.discover_sources(repo, container))
+    (task_dir / "00-requirements.md").write_text(
+        documents.render_requirements(repo, task_dir), encoding="utf-8", newline="\n")
+    journal.append(task_dir, ACTOR, "intake", step=0)
+    print(f"{len(items)} requirements from {n_sources} sources")
+    return 0
+
+
 def _check(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
     ss = state.steps[n]
     if ss.status is st.Status.NOT_STARTED:
@@ -220,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
     if args.command == "status":
         return _status(state)
+    if args.command == "intake":
+        return _intake(repo, task_dir, state)
     if args.command == "start":
         return _start(repo, task_dir, state, args.n)
     if args.command == "check":

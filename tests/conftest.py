@@ -24,6 +24,31 @@ def project(tmp_path):
     return tmp_path, container
 
 
+SHOP = ROOT / "tests" / "fixtures" / "shop"
+SHOP_CONTAINER = Path("out/initiative-shop/tickets/epic-order-payment")
+
+
+@pytest.fixture
+def shop(tmp_path):
+    """A copy of tests/fixtures/shop (a BMAD tree valid for steps 0-2); returns (repo, container)."""
+    repo = tmp_path / "shop"
+    shutil.copytree(SHOP, repo)
+    return repo, repo / SHOP_CONTAINER
+
+
+@pytest.fixture
+def shop_copy(shop):
+    return shop
+
+
+@pytest.fixture
+def task(shop):
+    """The shop copy's task dir; returns (repo, task_dir)."""
+    from r2s import paths
+    repo, container = shop
+    return repo, paths.run_dir(container)
+
+
 @pytest.fixture
 def reg_repo(project):
     """`project` with the fixture registry copied into its registry dir."""
