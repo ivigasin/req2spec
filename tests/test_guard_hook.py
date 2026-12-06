@@ -394,6 +394,58 @@ def test_fix2_git_c_reason_wording():
     assert reason == "req2spec: git -c with a signing, alias, include, hook or req2spec key is not run by the agent"
 
 
+# --- fix round 3 -------------------------------------------------------------
+
+@pytest.mark.parametrize("path", ["/p/.git/objects/ab/cdef0123", "/p/.git/objects/pack/pack-1.pack",
+                                  "/p/.git/objects/info/alternates", "/p/.git/objects"])
+def test_fix3_git_objects_files_denied(path):
+    assert decide("Write", file_path=path, content="x") == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp /tmp/blob .git/objects/ab/cdef0123", "printf x > .git/objects/ab/cdef0123",
+    "chmod u+w .git/objects/ab/cdef0123", "python3 -c \"open('.git/objects/ab/cd','wb')\"",
+    "echo /tmp/o >> .git/objects/info/alternates",
+    "git hash-object -w /tmp/signers", "git hash-object -w --stdin < x", "git -C . hash-object -tw blob x",
+    "git unpack-objects < /tmp/p.pack", "git index-pack /tmp/p.pack",
+])
+def test_fix3_git_objects_bash_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git hash-object README.md", "git repack -ad", "git gc --prune=now", "git fsck",
+    "ls .git/objects", "git count-objects -v", "git cat-file -p HEAD:README.md",
+])
+def test_fix3_git_objects_reads_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+@pytest.mark.parametrize("new", [
+    '"allow": [],\n  "enabledPlugins": {}',
+    '"allow": [],\n  "disableAllHooks": true',
+    '"allow": [],\n  "\\u0065nabledPlugins": {}',
+    '"allow": [],\n  "disableAll\\u0048ooks": true',
+    '"allow": [],\n  "\\u0045NABLEDPLUGINS": {}',
+])
+def test_fix3_settings_far_edit_with_keyword_denied(settings, new):
+    assert decide("Edit", file_path=settings, old_string='"allow": []', new_string=new) == "deny"
+
+
+def test_fix3_settings_escaped_old_string_denied(tmp_path):
+    f = tmp_path / ".claude" / "settings.local.json"
+    f.parent.mkdir()
+    f.write_text('{\n  "permissions": {"allow": []},\n  "env": {},\n  "x": 1,\n  "y": 2,\n'
+                 '  "\\u0065nabledPlugins": {"r\\u0065q2spec@req2spec": true}\n}\n')
+    assert decide("Edit", file_path=str(f), old_string='"y": 2,\n  "\\u0065nabledPlugins"',
+                  new_string='"y": 2,\n  "z"') == "deny"
+    # the file mentions enabledPlugins only through an escape: the window rule still sees it
+    assert decide("Edit", file_path=str(f), old_string='"x": 1,\n  "y": 2,',
+                  new_string='"x": 1,\n  "y": 3,') == "deny"
+    assert decide("Edit", file_path=str(f), old_string='"permissions": {"allow": []}',
+                  new_string='"permissions": {"allow": ["Bash(ls)"]}') == "allow"
+
+
 def test_settings_edit_unrelated_to_hooks_allowed():
     assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
                   new_string='"allow": ["Bash(npm test)"]') == "allow"

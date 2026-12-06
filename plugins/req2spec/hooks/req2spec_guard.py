@@ -56,6 +56,8 @@ PATH_RULES = [
     (re.compile(r"/\.git/shallow$"), TRUST),
     (re.compile(r"/\.git/refs(/|$)"), "git refs (gate tags among them) are changed by git commands, not by the agent"),
     (re.compile(r"/\.git/packed-refs$"), "git refs (gate tags among them) are changed by git commands, not by the agent"),
+    (re.compile(r"/\.git/objects(/|$)"),
+     "git objects are written by git itself; a rewritten loose object changes history without changing its id"),
     (re.compile(r"/\.git/hooks(/|$)"), "git hooks run on the next git command; the agent does not install them"),
     (re.compile(r"/\.claude/plugins/"), "installed Claude Code plugins (the req2spec guard among them) are not edited by the agent"),
 ]
@@ -95,10 +97,15 @@ def _edit_texts(inp: dict) -> str:
     for e in inp.get("edits") or []:
         if isinstance(e, dict):
             parts += [e.get("old_string"), e.get("new_string")]
-    return " ".join(str(x) for x in parts if x is not None).lower()
+    return _json_unescape(" ".join(str(x) for x in parts if x is not None)).lower()
 
 
-SETTINGS_WORDS_RE = re.compile(r"hook|req2spec|enabledplugins")
+def _json_unescape(text: str) -> str:
+    """Decode JSON \\uXXXX escapes, so `\\u0065nabledPlugins` reads `enabledPlugins`."""
+    return re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+
+
+SETTINGS_WORDS_RE = re.compile(r"hook|req2spec|enabledplugins|disableallhooks")
 
 
 def _settings_edit_reason(raw: str, inp: dict, paths: list[str]) -> str | None:
@@ -120,7 +127,7 @@ def _settings_edit_reason(raw: str, inp: dict, paths: list[str]) -> str | None:
             break
         except OSError:
             continue
-    if current is None or not SETTINGS_WORDS_RE.search(current.lower()):
+    if current is None or not SETTINGS_WORDS_RE.search(_json_unescape(current).lower()):
         return None
     lines = current.lower().split("\n")
     starts = [0]
@@ -135,7 +142,7 @@ def _settings_edit_reason(raw: str, inp: dict, paths: list[str]) -> str | None:
         while at >= 0:
             first = max(0, next(i for i in range(len(starts)) if starts[i + 1] > at) - 1)
             last = min(len(lines) - 1, next(i for i in range(len(starts)) if starts[i + 1] > at + len(old) - 1) + 1)
-            if SETTINGS_WORDS_RE.search("\n".join(lines[first:last + 1])):
+            if SETTINGS_WORDS_RE.search(_json_unescape("\n".join(lines[first:last + 1])).lower()):
                 return f"{raw}: that edit is next to hooks or enabled plugins in Claude Code settings; that is for the user"
             at = text.find(old, at + 1)
     return None
@@ -209,7 +216,9 @@ FORBIDDEN_GIT = {"replace": "git replace changes what history the gate sees",
                  "update-ref": "git update-ref can rewrite refs the gate reads",
                  "filter-branch": "history rewriting is not done by the agent",
                  "filter-repo": "history rewriting is not done by the agent",
-                 "commit-graph": "git commit-graph is not run by the agent"}
+                 "commit-graph": "git commit-graph is not run by the agent",
+                 "unpack-objects": "git objects are written by git itself, not unpacked by hand",
+                 "index-pack": "git objects are written by git itself, not indexed by hand"}
 
 
 def _blank_message(m: re.Match) -> str:
@@ -295,6 +304,9 @@ def _git_reasons(tokens: list[str]) -> str | None:
                     return "the account's git config holds the gate trust root; the agent does not write it"
         if sub in FORBIDDEN_GIT:
             return FORBIDDEN_GIT[sub]
+        if sub == "hash-object" and any(a == "-w" or re.fullmatch(r"-[A-Za-z]*w[A-Za-z]*", a)
+                                        or a.startswith("--w") for a in args):
+            return "git hash-object -w writes objects by hand; the agent commits through git add/commit"
         if sub == "update-index" and any(a in ("--skip-worktree", "--assume-unchanged") for a in low):
             return "hiding changes from git is not done by the agent"
         if sub in ("checkout", "switch") and "--orphan" in low:
@@ -350,8 +362,8 @@ def decide_bash(cmd: str, cwd: str | None) -> str | None:
             return "ssh-keygen -Y sign is the architect's signature; the agent never signs"
 
     writes = bool(WRITE_RE.search(NULL_REDIRECT_RE.sub(" ", low)))
-    if writes and re.search(r"\.git/(refs|packed-refs|hooks)", low):
-        return "git refs and hooks are not written by the agent through the shell"
+    if writes and re.search(r"\.git/(refs|packed-refs|hooks|objects)", low):
+        return "git refs, objects and hooks are not written by the agent through the shell"
     if writes and re.search(r"\.gitconfig|/git/config|\.git/config", low):
         return "the account's git config holds the gate trust root; the agent does not write it"
     if writes and re.search(r"\.claude/plugins|\.claude/settings|settings\.local\.json", low):

@@ -501,7 +501,13 @@ Trust-root files, also denied:
 - `.git/info/grafts`, `.git/shallow`;
 - anything under `.git/refs/` (gate tags and replace refs among them) and `.git/packed-refs`;
 - anything under `.git/hooks/`: a hook runs on the next git command, so a hook that calls approve
-  would run it.
+  would run it;
+- anything under `.git/objects/`. Git does not re-hash a loose object when it reads it. So
+  overwriting the loose blob of `.req2spec/allowed_signers` (or of any file the gate fingerprints)
+  changes what `git show HEAD:…` returns, while the blob id and every commit and tag that point at it
+  stay the same; only `git fsck` notices. The gate will re-hash what it reads (a separate fix in
+  `gate.py`). The guard's deny is the first layer. `.git/objects/info/alternates`, which can point git
+  at another object store, falls under the same rule.
 
 Two more file rules:
 
@@ -512,9 +518,11 @@ Two more file rules:
   - Any tool other than Edit or MultiEdit on a settings file is denied outright. The decision is made
     on `tool_name`, not on the shape of the input.
   - An Edit or MultiEdit of a settings file is denied when:
-    - its old or new text mentions `hook`, `req2spec` or `enabledPlugins`; or
+    - its old or new text mentions `hook`, `req2spec`, `enabledPlugins` or `disableAllHooks`,
+      checked after JSON `\uXXXX` escapes are decoded and the text is lower-cased, so
+      `"enabledPlugins"` counts; or
     - it uses `replace_all`; or
-    - the file on disk mentions `hook`, `req2spec` or `enabledPlugins`, and either an `old_string`
+    - the file on disk, after the same decoding, mentions one of those words, and either an `old_string`
       has fewer than 10 non-space characters, or the line range one `old_string` covers, plus one line
       on each side, mentions one of those words.
   - So `"true"` → `"false"` cannot flip `req2spec@req2spec`. An edit far from those blocks, such as
@@ -576,11 +584,14 @@ subcommand.
   - `trustedkey` (any case) in any segment that is not a git config read;
   - any mention of `.git/shallow`, `grafts` or `refs/replace`;
   - `git replace`, `update-ref`, `filter-branch`, `filter-repo`, `commit-graph`;
+  - hand-written objects: `git hash-object -w`, `git unpack-objects` and `git index-pack`. Git's own
+    `repack`, `gc --prune`, `fsck`, `fetch` and `commit` stay allowed, and so does `hash-object`
+    without `-w`, which only computes an id;
   - `git update-index` with `--skip-worktree` or `--assume-unchanged`;
   - `git checkout --orphan` or `git switch --orphan`.
-- **Config, refs, hooks and plugin files**: a write-ish command that mentions `.gitconfig`,
-  `/git/config`, `.git/config`, `.git/refs`, `.git/packed-refs`, `.git/hooks`, `.claude/plugins` or
-  `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
+- **Config, refs, objects, hooks and plugin files**: a write-ish command that mentions `.gitconfig`,
+  `/git/config`, `.git/config`, `.git/refs`, `.git/packed-refs`, `.git/objects`, `.git/hooks`,
+  `.claude/plugins` or `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
   `mv`, `rm`, `ln`, `dd`, `touch`, `find -delete` or `-exec`, an editor, any interpreter, or
   `git checkout`, `restore`, `reset`, `stash`, `apply` and the like.
 - **Switching the guard off**: `disableAllHooks`, `req2spec_guard`, `claude plugin disable`,
@@ -647,7 +658,9 @@ lines. It does not stop:
   disable the plugin; that is their decision, not the agent's.
 - **Other repo-local hook mechanisms and raw git internals.** Writes to `.husky/`, `lefthook.yml` and
   similar hook managers are indirection, like any script. So are writes to `.git/HEAD` and
-  `.git/objects/`, or `git mktag`, which make objects but no ref; refs under `.git/refs/` are denied.
+  `git mktag`, which makes an object but no ref. Refs under `.git/refs/` and objects under
+  `.git/objects/` are denied. A loose object can still be rewritten through an interpreter that builds
+  the path at run time; the gate's own re-hash is the real control there.
 - **Tools outside the matcher.** The hook only sees `Bash`, `Edit`, `Write`, `MultiEdit` and
   `NotebookEdit`. MCP tools (a filesystem or git MCP server, for example) and any other tool are not
   guarded.
