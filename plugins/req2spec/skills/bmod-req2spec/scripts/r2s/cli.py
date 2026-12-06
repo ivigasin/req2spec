@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import bmad_ids, documents, gate, journal, paths, state as st
+from . import assemble, bmad_ids, documents, gate, journal, paths, state as st
 from .checks import CHECKS
 from .errors import GateError, ToolError
 from .hashing import step_fingerprint
@@ -59,6 +59,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init")
     sub.add_parser("status")
     sub.add_parser("intake")
+    sub.add_parser("assemble")
     for name in ("start", "check", "rollback"):
         sub.add_parser(name).add_argument("n", type=_step)
     for name in ("summary", "approve"):
@@ -184,6 +185,20 @@ def _intake(repo: Path, task_dir: Path, state: st.TaskState) -> int:
     return 0
 
 
+def _assemble(repo: Path, task_dir: Path) -> int:
+    try:
+        f = assemble.assemble(repo, task_dir)
+    except assemble.MissingPart as e:
+        _err(str(e))
+        return 1
+    except ToolError as e:
+        _err(str(e))
+        return 2
+    journal.append(task_dir, ACTOR, "assemble", step=8)
+    print(f)
+    return 0
+
+
 def _check(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
     ss = state.steps[n]
     if ss.status is st.Status.NOT_STARTED:
@@ -234,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(args, repo, task_dir, state)
     finally:
-        gate.sync_registry_status(repo, state.task, state)
+        gate.sync_status(repo, state.task, state, task_dir)
 
 
 def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
@@ -242,6 +257,8 @@ def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
         return _status(state)
     if args.command == "intake":
         return _intake(repo, task_dir, state)
+    if args.command == "assemble":
+        return _assemble(repo, task_dir)
     if args.command == "start":
         return _start(repo, task_dir, state, args.n)
     if args.command == "check":

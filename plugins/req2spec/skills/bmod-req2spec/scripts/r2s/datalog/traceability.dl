@@ -1,0 +1,24 @@
+.decl source(id:symbol)
+.input source
+.decl derives(src:symbol, p:symbol)
+.input derives
+.decl non_property(src:symbol)
+.input non_property
+.decl property(p:symbol)
+.input property
+.decl owned(p:symbol)
+.input owned
+.decl enforced(p:symbol)
+.input enforced
+
+.decl untraced_source(id:symbol)
+.output untraced_source
+untraced_source(id) :- source(id), !derives(id, _), !non_property(id).
+
+.decl unowned_property(p:symbol)
+.output unowned_property
+unowned_property(p) :- property(p), !owned(p).
+
+.decl unenforced_property(p:symbol)
+.output unenforced_property
+unenforced_property(p) :- property(p), !enforced(p).

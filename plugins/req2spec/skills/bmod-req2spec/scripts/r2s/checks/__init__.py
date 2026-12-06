@@ -27,8 +27,9 @@ def _register() -> None:
     from .step5 import check5
     from .step6 import check6
     from .step7 import check7
+    from .step8 import check8
     CHECKS.update({0: check0, 1: check1, 2: check2, 3: check3, 4: check4, 5: check5,
-                   6: check6, 7: check7})
+                   6: check6, 7: check7, 8: check8})
 
 
 _register()

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -319,16 +320,37 @@ def approve(repo: Path, task_dir: Path, gate: int) -> str:
             "assumptions": _assumption_ids(task_dir)}
     _snapshot_file(task_dir, gate).write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
     st.save_state(task_dir, state)
+    if gate == 3:
+        _set_spec_meta(task_dir, status="approved", updated=date.today().isoformat())
     journal.append(task_dir, principal, "approve", step=n, gate=gate, fingerprint=digest)
     return principal
 
 
-def sync_registry_status(repo: Path, task: str, state: st.TaskState) -> None:
+def _set_spec_meta(task_dir: Path, **changes: str) -> None:
+    """Set frontmatter keys of the specification file; write only when a value changes.
+
+    `status` and `updated` are ignored by the `@spec` fingerprint, so this never invalidates step 8."""
+    f = paths.spec_path(task_dir)
+    if not f.is_file():
+        return
+    try:
+        meta, body = fm.split(f.read_text(encoding="utf-8"))
+    except ValueError:
+        return  # malformed frontmatter: check 8 reports the file as stale
+    if all(meta.get(k) == v for k, v in changes.items()):
+        return
+    f.write_text(fm.join({**meta, **changes}, body), encoding="utf-8", newline="\n")
+
+
+def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path | None = None) -> None:
+    """Registry property status follows step 3; the specification's `status` follows step 8."""
     want = "approved" if state.steps[3].status is st.Status.APPROVED else "draft"
     reg = registry.load_registry(repo)
     mine = [p for p in reg.properties if p.task == task]
-    if all(p.status == want for p in mine):
-        return
-    for p in mine:
-        p.status = want
-    registry.save_registry(repo, reg)
+    if not all(p.status == want for p in mine):
+        for p in mine:
+            p.status = want
+        registry.save_registry(repo, reg)
+    if task_dir is not None:
+        spec = "approved" if state.steps[8].status is st.Status.APPROVED else "draft"
+        _set_spec_meta(task_dir, status=spec)

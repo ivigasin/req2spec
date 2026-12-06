@@ -93,9 +93,11 @@ def test_check6_overwrites_log(task_repo):
 
 def test_check6_tool_error_propagates(task_repo, monkeypatch):
     monkeypatch.setenv("REQ2SPEC_ALLOY_JAR", "/nonexistent.jar")
+    log = task_repo[1] / "06-verification.md"
+    log.unlink()  # the fixture ships a generated log
     with pytest.raises(ToolError):
         check6(*task_repo[:2])
-    assert not (task_repo[1] / "06-verification.md").exists()
+    assert not log.exists()
 
 
 def test_s6_negative_without_own_check(task_repo):
@@ -124,3 +126,14 @@ pred retry[o: Order] {
     f.write_text(text)
     errors = _errors(task_repo)
     assert any(e.startswith("S6-COUNTEREXAMPLE E01-REQ-01 model/order.als ") for e in errors)
+
+
+def test_fixture_verification_log_is_current(task_repo):
+    """The committed tests/fixtures/shop 06-verification.md is what a fresh check6 produces."""
+    from conftest import SHOP, SHOP_CONTAINER
+    from r2s import paths
+    committed = (paths.run_dir(SHOP / SHOP_CONTAINER) / "06-verification.md").read_bytes()
+    repo, task_dir, _ = task_repo
+    (task_dir / "06-verification.md").unlink(missing_ok=True)
+    assert check6(repo, task_dir).ok
+    assert (task_dir / "06-verification.md").read_bytes() == committed

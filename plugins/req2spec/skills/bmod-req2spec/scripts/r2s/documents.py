@@ -122,6 +122,20 @@ def parse_glossary(task_dir: Path) -> Glossary:
     return Glossary(terms, frozenset(lifecycle), not_domain, tuple(n for n, _ in sections), tuple(bad))
 
 
+def parse_glossary_definitions(task_dir: Path) -> dict[str, list[tuple[str, str]]]:
+    """Term sections -> (term, definition) in file order; a definition is the text after the colon."""
+    text = _read(task_dir / "01-glossary.md") or ""
+    out: dict[str, list[tuple[str, str]]] = {s: [] for s in TERM_SECTIONS}
+    for name, lines in _sections(text):
+        if name not in TERM_SECTIONS:
+            continue
+        for line in lines:
+            m = _TERM_RE.match(line)
+            if m:
+                out[name].append((m.group("term").strip(), normalize(line[m.end():])))
+    return out
+
+
 # --- 02-assumptions.md -----------------------------------------------------
 
 def parse_assumptions(task_dir: Path) -> tuple[dict[str, dict[str, str]], dict[str, list[Assumption]]]:

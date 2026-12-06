@@ -156,6 +156,47 @@ def gated(tmp_path, monkeypatch, capsys, passing):
 
 
 @pytest.fixture
+def gated3(gated):
+    """`gated` carried through steps 0-8 verified (fake passing checks) with gates 1 and 2 approved,
+    a specification file written by hand and a signed gate-3 tag present (not yet approved)."""
+    from r2s import fm, paths
+    from r2s.gate import approve, gate_digest, tag_message, tag_name
+
+    repo, task_dir, git, cli, task = gated.repo, gated.task_dir, gated.git, gated.cli, gated.task
+
+    def tag(g):
+        d = gate_digest(repo, task_dir, g)
+        git.sign_tag(tag_name(task, g, d), tag_message(g, d), key="architect")
+
+    def verify(n):
+        assert cli("start", str(n)) == 0, cli.err
+        assert cli("check", str(n)) == 0, cli.err
+
+    tag(1)
+    approve(repo, task_dir, 1)
+    cli.write("04-boundaries.md", "# Boundaries\n")
+    cli.write("boundaries.yaml", "chosen: A\n")
+    verify(4)
+    tag(2)
+    approve(repo, task_dir, 2)
+    cli.write("05-automata.md", "# State machines\n")
+    cli.write("model/order.als", "sig Order {}\n")
+    verify(5)
+    cli.write("06-verification.md", "# Verification log\n")
+    verify(6)
+    verify(7)
+    cli.write("spec-parts/01-scope.md", "Scope.\n")
+    sources = fm.split((task_dir / "00-requirements.md").read_text())[0]["sources"]
+    cli.write(paths.spec_path(task_dir).name,
+              fm.join({"title": f"Formal specification: {task}", "template": "formal-spec",
+                       "status": "draft", "sources": sources, "created": "2026-12-06",
+                       "updated": "2026-12-06"}, "## 1. Task and scope\n\nScope.\n"))
+    verify(8)
+    tag(3)
+    return gated
+
+
+@pytest.fixture
 def passing(monkeypatch):
     """Every registered check (steps 0-8) returns ok."""
     from r2s.checks import CHECKS, CheckResult
