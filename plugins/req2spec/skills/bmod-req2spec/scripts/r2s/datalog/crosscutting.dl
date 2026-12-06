@@ -1,0 +1,15 @@
+.decl reads(p:symbol, item:symbol)
+.input reads
+.decl owns(m:symbol, item:symbol)
+.input owns
+.decl touches(p:symbol, m:symbol)
+touches(p, m) :- reads(p, i), owns(m, i).
+.decl crosscutting(p:symbol)
+.output crosscutting
+crosscutting(p) :- touches(p, m1), touches(p, m2), m1 != m2.
+.decl unowned(p:symbol, item:symbol)
+.output unowned
+unowned(p, i) :- reads(p, i), !owns(_, i).
+.decl multi_owned(item:symbol)
+.output multi_owned
+multi_owned(i) :- owns(m1, i), owns(m2, i), m1 != m2.
