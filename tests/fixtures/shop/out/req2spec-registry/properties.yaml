@@ -1,0 +1,56 @@
+properties:
+- id: E01-REQ-01
+  task: epic-order-payment
+  statement: Paying an open order charges the order total once; paying a paid order is rejected.
+  kind: ordering
+  formal: "assert E01_REQ_01 { all o: Order | o.status = Paid implies no pay[o] }"
+  formal_lang: alloy
+  sources: [E01-REQ-01, E01-REQ-02, A-006]
+  violating_scenario: A customer pays an order that is already paid and is charged again.
+  status: draft
+- id: E01-REQ-03
+  task: epic-order-payment
+  statement: A declined charge leaves the order open.
+  kind: obligation
+  formal: "assert E01_REQ_03 { all o: Order | declined[o] implies o.status = Open }"
+  formal_lang: alloy
+  sources: [E01-REQ-03, A-004]
+  violating_scenario: The provider declines the charge and the order is marked paid.
+  status: draft
+- id: E01-REQ-04
+  task: epic-order-payment
+  statement: Cancelling an open order cancels it, and cancelling a paid order refunds it.
+  kind: ordering
+  formal: "assert E01_REQ_04 { all o: Order | cancel[o] implies o.status = Cancelled }"
+  formal_lang: alloy
+  sources: [E01-REQ-04, E01-REQ-05, A-007, A-008]
+  violating_scenario: A paid order is cancelled and no refund is made.
+  status: draft
+- id: INV-1
+  task: epic-order-payment
+  statement: An order is charged at most once.
+  kind: invariant
+  formal: "assert INV_1 { all o: Order | lone o.charge }"
+  formal_lang: alloy
+  sources: [INV-1, A-001, A-003]
+  irreversible: true
+  concurrent: true
+  paraphrase: Paying the same order twice must never take money twice.
+  violating_scenario: Two concurrent pay requests both charge the same order.
+  status: draft
+- id: INV-2
+  task: epic-order-payment
+  statement: A cancelled order is never charged.
+  kind: invariant
+  formal: "(assert (not (and cancelled charged)))"
+  formal_lang: z3
+  sources: [INV-2, A-002, A-009]
+  violating_scenario: An order is cancelled and also charged.
+  violating_scenario_smt: "(assert cancelled) (assert charged)"
+  status: draft
+non_properties:
+- {id: CAP-1, task: epic-order-payment, reason: a capability label; its behaviour is stated by the requirements}
+- {id: E01-REQ-06, task: epic-order-payment, reason: telemetry, not domain behaviour}
+- {id: INV-3, task: epic-order-payment, reason: audit logging is infrastructure}
+- {id: A-005, task: epic-order-payment, reason: anyone may pay, no restriction to formalize}
+- {id: A-010, task: epic-order-payment, reason: authorization is outside the formal model}
