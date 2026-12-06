@@ -93,15 +93,13 @@ non_properties:
   reason: a capability label; its behaviour is stated by the requirements
 - id: E01-REQ-06
   task: epic-order-payment
-  reason: telemetry
-  not domain behaviour: null
+  reason: "telemetry, not domain behaviour"
 - id: INV-3
   task: epic-order-payment
   reason: audit logging is infrastructure
 - id: A-005
   task: epic-order-payment
-  reason: anyone may pay
-  no restriction to formalize: null
+  reason: "anyone may pay, no restriction to formalize"
 - id: A-010
   task: epic-order-payment
   reason: authorization is outside the formal model

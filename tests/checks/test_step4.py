@@ -124,3 +124,58 @@ def test_s4_doc_decision_names_wrong_variant(task_repo):
     doc = task_repo[1] / "04-boundaries.md"
     doc.write_text(doc.read_text(encoding="utf-8").replace("Variant A. The only", "The only"))
     assert any(e.startswith("S4-DOC") for e in _errors(task_repo))
+
+
+def test_s4_bad_variant_name(task_repo):
+    _edit_b(task_repo[1], lambda d: d["variants"][0].update(name=".."))
+    assert "S4-VARIANTS bad name '..'" in _errors(task_repo)
+    assert not (task_repo[0] / "out" / "req2spec-registry" / "facts" / TASK).exists()
+
+
+def test_s4_slash_variant_name(task_repo):
+    _edit_b(task_repo[1], lambda d: d["variants"][0].update(name="x/y"))
+    assert "S4-VARIANTS bad name 'x/y'" in _errors(task_repo)
+
+
+def test_s4_duplicate_variant_name(task_repo):
+    _edit_b(task_repo[1], lambda d: d["variants"][1].update(name="A"))
+    assert "S4-VARIANTS duplicate A" in _errors(task_repo)
+
+
+def test_s4_four_variants(task_repo):
+    def edit(d):
+        d["variants"] += [{"name": "C", "modules": {"orders": ["order.status"]}},
+                          {"name": "D", "modules": {"orders": ["order.status"]}}]
+    _edit_b(task_repo[1], edit)
+    assert any(e.startswith("S4-VARIANTS") for e in _errors(task_repo))
+
+
+def test_s4_malformed_boundaries_yaml(task_repo):
+    (task_repo[1] / "boundaries.yaml").write_text("- just\n- a list\n", encoding="utf-8")
+    assert any(e.startswith("S4-VARIANTS") for e in _errors(task_repo))
+
+
+def test_s4_doc_file_missing(task_repo):
+    (task_repo[1] / "04-boundaries.md").unlink()
+    assert any(e.startswith("S4-DOC") for e in _errors(task_repo))
+
+
+def test_s4_doc_decision_stray_letter_does_not_count(task_repo):
+    doc = task_repo[1] / "04-boundaries.md"
+    text = doc.read_text(encoding="utf-8")
+    text = re.sub(r"## Decision.*", "## Decision\n\nA saga handles it. Variant B wins.\n", text, flags=re.S)
+    doc.write_text(text)
+    assert any(e.startswith("S4-DOC") for e in _errors(task_repo))
+
+
+def test_s4_crosscutting_owner_not_in_chosen_variant(task_repo):
+    _edit_prop(task_repo[0], "E01-REQ-04", owner_module="shipping")
+    assert "S4-OWNER E01-REQ-04" in _errors(task_repo)
+
+
+def test_shop_non_properties_are_well_formed(task_repo):
+    reg = registry.load_registry(task_repo[0])
+    assert reg.non_properties
+    for n in reg.non_properties:
+        assert set(n) == {"id", "task", "reason"}, n
+        assert len(n["reason"].split()) > 1, n

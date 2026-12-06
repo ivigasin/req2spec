@@ -1,6 +1,7 @@
 """Module boundary variants and the cross-cutting computation (design spec 8.4, section 7)."""
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 from . import paths, registry
 from .tools.souffle import run_souffle
 
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 PROGRAM = Path(__file__).parent / "datalog" / "crosscutting.dl"
 
 
@@ -51,7 +53,12 @@ def load_boundaries(task_dir: Path) -> Boundaries:
 
 
 def write_facts(repo: Path, task: str, variant: Variant) -> Path:
-    d = paths.registry_dir(repo) / "facts" / task / variant.name
+    if not NAME_RE.fullmatch(variant.name):
+        raise ValueError(f"bad variant name {variant.name!r}")
+    base = (paths.registry_dir(repo) / "facts" / task).resolve()
+    d = base / variant.name
+    if d.parent != base:
+        raise ValueError(f"variant directory escapes {base}: {variant.name!r}")
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)

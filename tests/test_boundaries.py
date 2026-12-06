@@ -26,6 +26,14 @@ def test_load_boundaries(task_repo):
     assert b.mechanisms == {"E01-REQ-04": "saga"}
 
 
+@pytest.mark.parametrize("name", ["..", "x/y", "", ".", "a b", "A" * 33])
+def test_write_facts_refuses_bad_name(task_repo, name):
+    repo, _, _ = task_repo
+    with pytest.raises(ValueError):
+        write_facts(repo, TASK, Variant(name, {"m": ["i"]}))
+    assert not (paths.registry_dir(repo) / "facts").exists()
+
+
 def test_load_boundaries_missing_file(tmp_path):
     b = load_boundaries(tmp_path)
     assert b.variants == () and b.chosen is None and b.mechanisms == {}

@@ -26,7 +26,7 @@ def _doc_errors(task_dir: Path, b: boundaries.Boundaries) -> list[str]:
     decision = sections.get("Decision")
     if decision is None:
         errs.append("S4-DOC missing section '## Decision'")
-    elif b.chosen and not re.search(rf"(?<![\w-]){re.escape(b.chosen)}(?![\w-])", decision):
+    elif b.chosen and not re.search(rf"\bVariant[ \t]+{re.escape(b.chosen)}(?![\w-])", decision):
         errs.append(f"S4-DOC '## Decision' does not name the chosen variant {b.chosen}")
     return errs
 
@@ -42,6 +42,15 @@ def check4(repo: Path, task_dir: Path) -> CheckResult:
         return CheckResult(False, (*errors, f"S4-VARIANTS boundaries.yaml is malformed: {e}"))
     if not 2 <= len(b.variants) <= 3:
         errors.append(f"S4-VARIANTS expected 2 or 3 variants, found {len(b.variants)}")
+    seen: set[str] = set()
+    for v in b.variants:
+        if not boundaries.NAME_RE.fullmatch(v.name):
+            errors.append(f"S4-VARIANTS bad name {v.name!r}")
+        elif v.name in seen:
+            errors.append(f"S4-VARIANTS duplicate {v.name}")
+        seen.add(v.name)
+    if any(e.startswith("S4-VARIANTS bad name") or e.startswith("S4-VARIANTS duplicate") for e in errors):
+        return CheckResult(False, tuple(errors))
 
     results: dict[str, boundaries.CrossResult] = {}
     info: list[str] = []
