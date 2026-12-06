@@ -15,5 +15,6 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 pythonpath = ["plugins/req2spec/skills/bmod-req2spec/scripts"]
 markers = ["tool: needs an external tool (Java/Alloy, Souffle, z3, git signing, ssh-keygen); fails when the tool is missing"]

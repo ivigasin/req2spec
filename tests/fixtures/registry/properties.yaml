@@ -1,0 +1,26 @@
+properties:
+  - id: INV-1
+    task: epic-order-payment
+    statement: An order is charged at most once.
+    kind: invariant
+    formal: "assert INV_1 { all o: Order | lone o.charge }"
+    formal_lang: alloy
+    sources: [INV-1, A-001]
+    irreversible: true
+    concurrent: true
+    paraphrase: Paying the same order twice must never take money twice.
+    violating_scenario: Two concurrent pay requests both charge the same order.
+    violating_scenario_smt: ""
+    footprint: [order.status, payment.amount]
+    owner_module: payments
+    status: draft
+  - id: INV-2
+    task: epic-order-payment
+    statement: A paid order has a positive amount.
+    kind: invariant
+    formal: "(assert (> amount 0))"
+    formal_lang: z3
+    sources: [INV-2]
+    status: draft
+non_properties:
+  - {id: CAP-1, task: epic-order-payment, reason: UI wish}
