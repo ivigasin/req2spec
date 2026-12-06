@@ -244,6 +244,82 @@ def test_scripts_checked_like_bash(path, text, expected):
     assert decide("Edit", file_path=path, old_string="x", new_string=text) == expected
 
 
+# --- fix round 1 -------------------------------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    # gate tags without a signing flag (tag.gpgSign=true + ssh-agent would sign them)
+    "git tag -a req2spec/epic-pay/gate-1-abc -m x", "git tag req2spec/epic-pay/gate-1-abc",
+    "git tag -f req2spec/epic-pay/gate-1-abc HEAD", "git tag -d req2spec/epic-pay/gate-1-abc",
+    "git tag --delete req2spec/epic-pay/gate-1-abc", "git tag -l -d req2spec/epic-pay/gate-1-abc",
+    "git push origin :refs/tags/req2spec/epic-pay/gate-1-abc",
+    # shell-built tag and ssh-keygen arguments
+    "f=-s; git tag $f v1 -m x", "git tag $(echo -s) v1", "s=sign; ssh-keygen -Y $s -f k -n git f",
+    # refs and hooks through the shell
+    "echo abc > .git/refs/tags/req2spec/epic-pay/gate-1-x", "echo x >> .git/packed-refs",
+    "cp /tmp/h .git/hooks/pre-commit", "git config core.hooksPath /tmp/h",
+    "git config include.path /tmp/x", "git config --worktree include.path /tmp/x",
+    "git config --global --get x --add include.path /tmp/x",
+])
+def test_fix1_bash_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git tag", "git tag -l", "git tag -l 'req2spec/*'", "git tag --list req2spec/epic-pay/*",
+    "git tag -a v1 -m 'release'",
+    "git config --get user.signingkey", "git config --get gpg.format", "git config --list",
+    "git config -l", "git config --get-all user.signingkey", "git config --get-regexp ^gpg",
+    "git config --get req2spec.trustedKey", "git config --global --get req2spec.trustedKey",
+    "git commit -m 'fix -S flag'", "git commit -am \"handle -S and --gpg-sign in parser\"",
+    "git tag -a v2 -m 'mentions -s and -u'", "git commit -F msg.txt",
+])
+def test_fix1_bash_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+@pytest.mark.parametrize("cmd", [
+    "git commit -m 'x' -S", "git commit -m \"$(echo x)\" -S", "git tag -m 'x' -s v1",
+    "sh -c \"git tag -m 'fix' -s v1\"", "git commit -m 'git tag -s v1'",
+])
+def test_fix1_message_does_not_hide_flags(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("tool,inp", [
+    ("Write", {"file_path": "/p/.claude/settings.json", "content": '{"enabledPlugins":{}}'}),
+    ("Write", {"file_path": "/p/.claude/settings.json", "content": '{"permissions":{}}'}),
+    ("Write", {"file_path": "/p/.claude/settings.local.json", "content": "{}"}),
+    ("Write", {"file_path": "~/.claude/settings.json", "content": "{}"}),
+    ("Edit", {"file_path": "/p/.claude/settings.json", "old_string": '"enabledPlugins": {"a": true}',
+              "new_string": '"enabledPlugins": {}'}),
+    ("MultiEdit", {"file_path": "/p/.claude/settings.json",
+                   "edits": [{"old_string": "{", "new_string": '{"enabledPlugins": {},'}]}),
+    ("Write", {"file_path": "/p/.git/hooks/pre-commit", "content": "#!/bin/sh\nexit 0\n"}),
+    ("Write", {"file_path": "/p/.git/refs/tags/req2spec/epic-pay/gate-1-x", "content": "abc"}),
+    ("Write", {"file_path": "/p/.git/refs/heads/main", "content": "abc"}),
+    ("Write", {"file_path": "/p/.git/packed-refs", "content": "abc"}),
+])
+def test_fix1_files_denied(tool, inp):
+    assert decide(tool, **inp) == "deny"
+
+
+def test_fix1_settings_edit_allowed():
+    assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
+                  new_string='"allow": ["Bash(npm test)"]') == "allow"
+    assert decide("MultiEdit", file_path="/p/.claude/settings.json",
+                  edits=[{"old_string": '"deny": []', "new_string": '"deny": ["Bash(rm *)"]'}]) == "allow"
+
+
+@pytest.mark.parametrize("cmd,cwd", [
+    # accepted false positives (docs/tool-notes.md): they stay denied
+    ("git commit -m 'req2spec: approve-ready step 3'", None),
+    ("grep -n prop state.json", "/p/out/x/formal-spec-pay"),
+    ('uv run "/Users/me/approve-flow/_bmad/req2spec/scripts/req2spec.py" check 3', None),
+])
+def test_fix1_known_false_positives(cmd, cwd):
+    assert decide("Bash", cwd=cwd, command=cmd) == "deny"
+
+
 def test_settings_edit_unrelated_to_hooks_allowed():
     assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
                   new_string='"allow": ["Bash(npm test)"]') == "allow"

@@ -498,19 +498,29 @@ Trust-root files, also denied:
 - `.req2spec/allowed_signers`;
 - any `.gitconfig` and any `.config/git/config`;
 - `.git/config`, and any `config` or `config.worktree` under `.git/`;
-- `.git/info/grafts`, `.git/shallow`, `.git/refs/replace/**`.
+- `.git/info/grafts`, `.git/shallow`;
+- anything under `.git/refs/` (gate tags and replace refs among them) and `.git/packed-refs`;
+- anything under `.git/hooks/`: a hook runs on the next git command, so a hook that calls approve
+  would run it.
 
 Two more file rules:
 
-- **Self-protection.** Anything under `.claude/plugins/` is denied. So is an edit of
-  `.claude/settings.json` or `.claude/settings.local.json` whose old or new text mentions `hook` or
-  `req2spec`.
+- **Self-protection.**
+  - Anything under `.claude/plugins/` is denied.
+  - A Write (or NotebookEdit) of a Claude Code settings file is denied outright. Settings files are
+    `.claude/settings.json` and `.claude/settings.local.json`, in the project or in `~`.
+  - An Edit or MultiEdit of a settings file is denied when its old or new text mentions `hook`,
+    `req2spec` or `enabledPlugins`. Other edits, such as adding a permission rule, stay allowed.
 - **Scripts.** For a shell script, Makefile or justfile, the guard runs the new text through the Bash
   rules below.
 
 **Bash: normalising.** Before matching, the guard:
 
 - joins `\`-newline continuations;
+- replaces a quoted message right after `-m`, `-am`, `-sm`, `-F` or `--message` with `MSG`, so
+  `git commit -m 'fix -S flag'` is read as message text, not flags. A message that mentions `git`,
+  `req2spec`, `r2s`, `approv`, `ssh-keygen`, `_bmad`, `allowed_signers`, `config`, `>`, `$` or a
+  backtick is kept and scanned;
 - removes quotes and backslashes, so `'appr''ove'` and `appr\ove` both read `approve`;
 - turns `` ` ( ) { } `` into spaces, so the contents of `$(...)` and subshells are scanned;
 - splits the command into segments at `;`, `&&`, `||`, `|`, `&` and newlines.
@@ -530,19 +540,31 @@ subcommand.
     `--local`), or a short-flag cluster containing `s` or `u`;
   - `tag` with such a flag when git is reached through a variable;
   - `git commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `am` or `pull` with `-S` or `--gpg-sign`;
-  - `ssh-keygen ... -Y sign`.
-- **Git config**:
-  - `git config` or `git -c` touching a `sign`, `gpg`, `req2spec`, `trustedkey` or `alias.` key;
-  - `git config --global` or `--system`, unless it is a read (`--get*`, `-l`, `--list`, `get`, `list`);
+  - `ssh-keygen ... -Y sign`, or `-Y` followed by a shell variable.
+- **Gate tags**:
+  - a `git tag` that creates, forces or deletes a name containing `req2spec/`. With `tag.gpgSign=true`
+    and the key in ssh-agent, `git tag -a req2spec/...` would be signed without any flag;
+  - a `git tag` with any `$` in its arguments (built by the shell);
+  - a `git push` naming `req2spec/`.
+
+  `git tag`, `git tag -l` and `git tag -l 'req2spec/*'` stay allowed.
+- **Git config**. A read is `--get*`, `-l`, `--list`, `get` or `list`, with no write action (`--add`,
+  `--unset*`, `--replace-all`, `-e`, `set`, ...). A read of any key, `req2spec.trustedKey` included, is
+  allowed. Denied:
+  - a write, or `git -c`, touching a `sign`, `gpg`, `req2spec`, `trustedkey`, `alias.`, `include`,
+    `hooksPath` or `fsmonitor` key;
+  - `git config --global` or `--system` when it is not a read;
   - `git config --file` pointed at a `.gitconfig` or `.config/git/config`;
   - `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*` or `GIT_CONFIG_PARAMETERS`.
 - **History the gate verifies**:
-  - any mention of `trustedkey` (any case), `.git/shallow`, `grafts` or `refs/replace`;
+  - `trustedkey` (any case) in any segment that is not a git config read;
+  - any mention of `.git/shallow`, `grafts` or `refs/replace`;
   - `git replace`, `update-ref`, `filter-branch`, `filter-repo`, `commit-graph`;
   - `git update-index` with `--skip-worktree` or `--assume-unchanged`;
   - `git checkout --orphan` or `git switch --orphan`.
-- **Config and plugin files**: a write-ish command that mentions `.gitconfig`, `/git/config`,
-  `.git/config`, `.claude/plugins` or `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
+- **Config, refs, hooks and plugin files**: a write-ish command that mentions `.gitconfig`,
+  `/git/config`, `.git/config`, `.git/refs`, `.git/packed-refs`, `.git/hooks`, `.claude/plugins` or
+  `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
   `mv`, `rm`, `ln`, `dd`, `touch`, `find -delete` or `-exec`, an editor, any interpreter, or
   `git checkout`, `restore`, `reset`, `stash`, `apply` and the like.
 - **Switching the guard off**: `disableAllHooks`, `req2spec_guard`, `claude plugin disable`,
@@ -565,10 +587,15 @@ that starts with `git status`, `git diff` or `git log`.
 **Known false positives.** These are accepted, since the guard fails closed:
 
 - `cat` of `state.json` or `journal.log`; use the Read tool or `req2spec.py status`;
-- `git config --get req2spec.trustedKey`;
-- any command that mentions both `approve` and `req2spec`, such as `grep approve` under a path that
-  contains `req2spec`;
-- `git tag -m "... -s ..."`.
+- any command that mentions `state.json` while `cwd` is inside a run dir, such as `grep x state.json`;
+- any command that mentions both `approve` and `req2spec`:
+  - `git commit -m 'req2spec: approve-ready step 3'`. The message is kept, because it names `req2spec`;
+  - a project path that contains `approve`, such as `/Users/me/approve-flow/_bmad/req2spec/...`;
+  - `grep approve` under a path that contains `req2spec`;
+- a quoted message that names something the guard looks for (`git`, `config`, ...) and also contains
+  `-s` or `-S`, such as `git commit -m 'git tag -s is denied'`;
+- `git tag` or `git push` naming `req2spec/` when not listing, and any `git tag` with a `$`;
+- a Write of a whole Claude Code settings file; use Edit.
 
 ### Residual risk (for the README, task 15)
 
@@ -598,6 +625,13 @@ lines. It does not stop:
 - **Settings outside the default locations.** With `CLAUDE_CONFIG_DIR` set, installed plugins live
   outside `.claude/plugins/`, so the self-protection rule does not cover them. A user can always
   disable the plugin; that is their decision, not the agent's.
+- **Tools outside the matcher.** The hook only sees `Bash`, `Edit`, `Write`, `MultiEdit` and
+  `NotebookEdit`. MCP tools (a filesystem or git MCP server, for example) and any other tool are not
+  guarded.
+- **Other git code-execution settings.** The guard denies `core.hooksPath`, `include*` and
+  `core.fsmonitor`. Other git settings that run commands (`core.sshCommand`, `core.pager`,
+  `diff.external`, `filter.*`) are not denied. Like a script, they are only indirection: they cannot make
+  approve accept a tag that is not signed by an allowed key.
 
 ### Live verification (2026-12-07, Claude Code 2.1.337)
 

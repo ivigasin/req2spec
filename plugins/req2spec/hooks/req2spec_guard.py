@@ -54,7 +54,9 @@ PATH_RULES = [
     (re.compile(r"/\.git/(.+/)?config(\.worktree)?$"), TRUST),
     (re.compile(r"/\.git/info/grafts$"), TRUST),
     (re.compile(r"/\.git/shallow$"), TRUST),
-    (re.compile(r"/\.git/refs/replace(/|$)"), TRUST),
+    (re.compile(r"/\.git/refs(/|$)"), "git refs (gate tags among them) are changed by git commands, not by the agent"),
+    (re.compile(r"/\.git/packed-refs$"), "git refs (gate tags among them) are changed by git commands, not by the agent"),
+    (re.compile(r"/\.git/hooks(/|$)"), "git hooks run on the next git command; the agent does not install them"),
     (re.compile(r"/\.claude/plugins/"), "installed Claude Code plugins (the req2spec guard among them) are not edited by the agent"),
 ]
 SETTINGS_RE = re.compile(r"/\.claude/settings(\.local)?\.json$")
@@ -97,9 +99,11 @@ def decide_edit(inp: dict, cwd: str | None) -> str | None:
     if why:
         return why
     if any(SETTINGS_RE.search(p) for p in _norm_path(raw, cwd)):
+        if "edits" not in inp and "old_string" not in inp:
+            return f"{raw}: Claude Code settings are not rewritten whole by the agent"
         text = _edit_texts(inp)
-        if "hook" in text or "req2spec" in text:
-            return f"{raw}: changing hooks or the req2spec plugin in Claude Code settings is for the user, not the agent"
+        if "hook" in text or "req2spec" in text or "enabledplugins" in text:
+            return f"{raw}: changing hooks or enabled plugins in Claude Code settings is for the user, not the agent"
     if SCRIPT_RE.search(raw.lower()):
         new = [inp.get("content"), inp.get("new_string")]
         new += [e.get("new_string") for e in inp.get("edits") or [] if isinstance(e, dict)]
@@ -131,9 +135,17 @@ NULL_REDIRECT_RE = re.compile(r"\d*>&\d|\d*>\s*/dev/null")
 
 GIT_OPT_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
                     "--super-prefix", "--exec-path", "--attr-source"}
-SENSITIVE_KEY_RE = re.compile(r"sign|gpg|req2spec|trustedkey|alias\.")
+SENSITIVE_KEY_RE = re.compile(r"sign|gpg|req2spec|trustedkey|alias\.|include|hookspath|fsmonitor")
 CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "get", "list",
-               "--show-origin", "--show-scope", "--get-color", "--get-colorbool"}
+               "--get-color", "--get-colorbool"}
+CONFIG_WRITE = {"--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section",
+                "-e", "--edit", "set", "unset", "rename-section", "remove-section", "edit"}
+TAG_MODE_LONG = ("--delete", "--force", "--annotate", "--message", "--file", "--sign", "--local-user",
+                 "--create-reflog", "--edit", "--no-sign")
+# a quoted commit/tag message right after -m/-am/-sm/-F/--message is text, not flags; it is kept when it
+# names anything the guard looks for
+MSG_RE = re.compile(r"""(\s(?:-[A-Za-z]*m|-F|--message)(?:=|\s+))('[^']*'|"[^"]*")""")
+MSG_KEEP_RE = re.compile(r"git|req2spec|r2s|approv|ssh-keygen|_bmad|allowed_signers|config|[>$`]")
 FORBIDDEN_GIT = {"replace": "git replace changes what history the gate sees",
                  "update-ref": "git update-ref can rewrite refs the gate reads",
                  "filter-branch": "history rewriting is not done by the agent",
@@ -141,8 +153,13 @@ FORBIDDEN_GIT = {"replace": "git replace changes what history the gate sees",
                  "commit-graph": "git commit-graph is not run by the agent"}
 
 
+def _blank_message(m: re.Match) -> str:
+    return m.group(0) if MSG_KEEP_RE.search(m.group(2).lower()) else m.group(1) + "MSG"
+
+
 def _normalise(cmd: str) -> str:
     s = cmd.replace("\\\r\n", "").replace("\\\n", "")
+    s = MSG_RE.sub(_blank_message, s)
     s = re.sub(r"[\"'\\]", "", s)            # quotes and escapes only split words; drop them
     s = re.sub(r"[`(){}]", " ", s)            # subshells and brace groups: scan their content too
     return s
@@ -184,16 +201,29 @@ def _git_reasons(tokens: list[str]) -> str | None:
             continue
         sub, args = tokens[i].lower(), tokens[i + 1:]
         low = [a.lower() for a in args]
-        if sub == "tag" and any(_tag_sign_flag(a) for a in args):
-            return "signing a tag is the architect's approval; the agent never signs"
+        if sub == "tag":
+            if any(_tag_sign_flag(a) for a in args):
+                return "signing a tag is the architect's approval; the agent never signs"
+            if any("$" in a for a in args):
+                return "git tag arguments are not built by the shell"
+            listing = any(a in ("-l", "--list") or _long_prefix(a, "--list", 4) for a in args)
+            changing = any(a.startswith("--") and any(_long_prefix(a, o, 4) for o in TAG_MODE_LONG)
+                           or re.fullmatch(r"-[A-Za-z]*[dfamFsue][A-Za-z]*", a) for a in args)
+            if (changing or not listing) and any("req2spec/" in a for a in low):
+                return "gate tags (req2spec/...) are created only by the architect"
+        if sub == "push" and any("req2spec/" in a for a in low):
+            return "gate tags (req2spec/...) are pushed or deleted only by the architect"
         if sub in ("commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull"):
             for a in args:
                 if _long_prefix(a, "--gpg-sign", 4) or (a.startswith("-") and not a.startswith("--") and "S" in a):
                     return "the agent does not sign commits"
         if sub == "config":
+            reading = any(a in CONFIG_READ or a.startswith("--get") for a in low) and \
+                not any(a in CONFIG_WRITE for a in low)
+            if reading:
+                continue
             if any(SENSITIVE_KEY_RE.search(a) for a in low):
-                return "git config of signing, alias or req2spec keys is not changed by the agent"
-            reading = any(a in CONFIG_READ or a.startswith("--get") for a in low)
+                return "git config of signing, alias, include, hook or req2spec keys is not changed by the agent"
             if not reading and any(a in ("--global", "--system") for a in low):
                 return "the account's git config holds the gate trust root; the agent does not write it"
             for j, a in enumerate(low):
@@ -208,6 +238,15 @@ def _git_reasons(tokens: list[str]) -> str | None:
         if sub in ("checkout", "switch") and "--orphan" in low:
             return "orphan branches are not created by the agent"
     return None
+
+
+def _is_config_read(tokens: list[str]) -> bool:
+    """A plain `git config` read (`--get*`, `-l`, `--list`, `get`, `list`) and nothing else."""
+    gits = [k for k, t in enumerate(tokens) if posixpath.basename(t) == "git"]
+    if len(gits) != 1 or "config" not in tokens[gits[0]:]:
+        return False
+    low = [t.lower() for t in tokens[gits[0]:]]
+    return any(a in CONFIG_READ or a.startswith("--get") for a in low) and not any(a in CONFIG_WRITE for a in low)
 
 
 def _exempt(cmd: str, low: str) -> bool:
@@ -226,8 +265,6 @@ def decide_bash(cmd: str, cwd: str | None) -> str | None:
 
     if re.search(r"\bapprove\b", low) and re.search(r"req2spec|\br2s\b", low):
         return "only a human approves a gate (`req2spec.py approve` is run by the architect)"
-    if "trustedkey" in low:
-        return "req2spec.trustedKey is the gate trust root; only the architect sets it"
     if re.search(r"\.git/shallow|\bgrafts\b|refs/replace", low):
         return "grafts, shallow and replace refs change the history the gate verifies"
     if re.search(r"git_config_(count|key|value|parameters)", low):
@@ -241,13 +278,18 @@ def decide_bash(cmd: str, cwd: str | None) -> str | None:
         if re.search(r"req2spec\.py|\br2s\b|_bmad/", seg.lower()) and \
                 re.search(r"[$*?\[]|\beval\b|\bxargs\b|\bparallel\b", seg):
             return "req2spec commands are run with literal arguments, never built by the shell"
+        if "trustedkey" in seg.lower() and not _is_config_read(tokens):
+            return "req2spec.trustedKey is the gate trust root; only the architect sets it"
         why = _git_reasons(tokens)
         if why:
             return why
-        if any(posixpath.basename(t) == "ssh-keygen" for t in tokens) and re.search(r"-y\s*sign\b", seg.lower()):
+        if any(posixpath.basename(t) == "ssh-keygen" for t in tokens) and \
+                (re.search(r"-y\s*sign\b", seg.lower()) or re.search(r"-y\s*\$", seg.lower())):
             return "ssh-keygen -Y sign is the architect's signature; the agent never signs"
 
     writes = bool(WRITE_RE.search(NULL_REDIRECT_RE.sub(" ", low)))
+    if writes and re.search(r"\.git/(refs|packed-refs|hooks)", low):
+        return "git refs and hooks are not written by the agent through the shell"
     if writes and re.search(r"\.gitconfig|/git/config|\.git/config", low):
         return "the account's git config holds the gate trust root; the agent does not write it"
     if writes and re.search(r"\.claude/plugins|\.claude/settings|settings\.local\.json", low):
