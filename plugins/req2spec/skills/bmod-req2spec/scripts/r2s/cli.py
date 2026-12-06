@@ -7,9 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import journal, paths, state as st
+from . import gate, journal, paths, state as st
 from .checks import CHECKS
-from .errors import ToolError
+from .errors import GateError, ToolError
 from .hashing import step_fingerprint
 
 ACTOR = "agent"
@@ -40,6 +40,16 @@ def _step(value: str) -> int:
     return n
 
 
+def _gate(value: str) -> int:
+    try:
+        g = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid gate: {value!r}") from None
+    if g not in gate.GATES:
+        raise argparse.ArgumentTypeError(f"unknown gate {g}")
+    return g
+
+
 def _build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="req2spec")
     p.add_argument("--project-root", help="default: git rev-parse --show-toplevel")
@@ -50,6 +60,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status")
     for name in ("start", "check", "rollback"):
         sub.add_parser(name).add_argument("n", type=_step)
+    for name in ("summary", "approve"):
+        sub.add_parser(name).add_argument("gate", type=_gate)
     return p
 
 
@@ -193,12 +205,35 @@ def main(argv: list[str] | None = None) -> int:
     state = _load(task_dir, repo)
     if state is None:
         return 1
+    try:
+        return _dispatch(args, repo, task_dir, state)
+    finally:
+        gate.sync_registry_status(repo, state.task, state)
+
+
+def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
     if args.command == "status":
         return _status(state)
     if args.command == "start":
         return _start(repo, task_dir, state, args.n)
     if args.command == "check":
         return _check(repo, task_dir, state, args.n)
+    if args.command == "summary":
+        try:
+            print(gate.summary(repo, task_dir, args.gate))
+        except GateError as e:
+            _err(str(e))
+            return 1
+        return 0
+    if args.command == "approve":
+        try:
+            principal = gate.approve(repo, task_dir, args.gate)
+        except GateError as e:
+            _err(str(e))
+            return 1
+        state.steps.update(st.load_state(task_dir).steps)
+        print(f"approved by {principal}")
+        return 0
     st.invalidate_from(state, args.n)
     st.save_state(task_dir, state)
     journal.append(task_dir, ACTOR, "rollback", step=args.n)

@@ -98,6 +98,39 @@ def cli(project, capsys):
 
 
 @pytest.fixture
+def gated(tmp_path, monkeypatch, capsys, passing):
+    """A signed git repo that is also the project root, with steps 0-3 verified through the CLI."""
+    import types
+
+    import gitutil
+    from r2s import fm, paths
+
+    git = gitutil.make_repo(tmp_path, monkeypatch)
+    repo = git.root
+    (repo / "_bmad").mkdir()
+    (repo / "_bmad" / "config.toml").write_text('[core]\noutput_folder = "{project-root}/out"\n')
+    container = repo / "out" / "initiative-shop" / "tickets" / "epic-order-payment"
+    container.mkdir(parents=True)
+    reg = repo / "out" / "req2spec-registry"
+    reg.mkdir(parents=True)
+    shutil.copyfile(ROOT / "tests" / "fixtures" / "registry" / "properties.yaml",
+                    reg / "properties.yaml")
+    epic = container / "epic-order-payment.md"
+    epic.write_text("# Epic\n\n- **INV-1 — Once:** The system shall charge once.\n")
+    helper = CliHelper(repo, container, capsys)
+    assert helper("init") == 0
+    helper.write("00-requirements.md", fm.join({"sources": [paths.rel(repo, epic)]}, "# Requirements\n"))
+    helper.write("01-glossary.md", "# Glossary\n")
+    helper.write("02-assumptions.md", "# Assumptions\n\n## Answers\n\n- **A-001** Payments are final.\n")
+    git.commit_all("project files")
+    for n in range(4):
+        assert helper("start", str(n)) == 0, helper.err
+        assert helper("check", str(n)) == 0, helper.err
+    return types.SimpleNamespace(repo=repo, task_dir=helper.task_dir, git=git, cli=helper,
+                                 task=paths.task_name(container), container=container)
+
+
+@pytest.fixture
 def passing(monkeypatch):
     """Every registered check (steps 0-8) returns ok."""
     from r2s.checks import CHECKS, CheckResult
