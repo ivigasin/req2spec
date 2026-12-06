@@ -64,17 +64,16 @@ class _Git:
             raise ToolError("git: not found")
         self.keygen = _ssh_keygen()
 
-    def run(self, *args: str, allowed: Path | None = None, env: dict | None = None):
+    def run(self, *args: str, env: dict | None = None, data: bytes | None = None):
+        """Run git; text in and out, or bytes in and out when `data` is given."""
         cfg = ["gpg.format=ssh", f"gpg.ssh.program={self.keygen}", "gpg.program=false",
                "gpg.x509.program=false", "core.commitGraph=false"]
-        if allowed is not None:
-            cfg.append(f"gpg.ssh.allowedSignersFile={allowed}")
         cmd = [self.git, "--no-replace-objects", "-C", str(self.repo)]
         for c in cfg:
             cmd += ["-c", c]
         try:
-            return subprocess.run([*cmd, *args], capture_output=True, text=True,
-                                  env=_env() if env is None else env)
+            return subprocess.run([*cmd, *args], capture_output=True, text=data is None,
+                                  input=data, env=_env() if env is None else env)
         except OSError as e:
             raise ToolError(f"git: not usable: {e}") from e
 
@@ -221,33 +220,268 @@ def _trusted_key(g: _Git) -> str:
     return key
 
 
-def _head_signers(g: _Git) -> str:
-    p = g.run("show", f"HEAD:{SIGNERS}")
-    if p.returncode != 0:
-        raise GateError("allowed_signers is not committed")
-    return p.stdout
+# --- git objects, re-hashed ------------------------------------------------
+#
+# git does not re-hash a loose object when it reads one: an object file rewritten under the same id
+# is served as is by `show` and `cat-file`. Signatures protect commit and tag bytes, but trees and
+# blobs are bound only by their ids. So every object the gate trusts is read raw through
+# `cat-file --batch` (loose or packed alike) and its id is recomputed here before use.
+
+_BATCH = 1000
+_REGULAR = (b"100644", b"100755")
 
 
-def _verify_root(g: _Git, sha: str, trusted: str) -> None:
-    bad = GateError(f"allowed_signers root commit {sha[:8]} not signed by the trusted key")
-    own = g.run("show", f"{sha}:{SIGNERS}")
-    if own.returncode != 0 or _SSH_SIG not in g.ok("cat-file", "commit", sha):
-        raise bad
+class _Objects:
+    """Hash-verified reads of git objects, cached by id."""
+
+    def __init__(self, g: _Git):
+        self.g = g
+        fmt = g.ok("rev-parse", "--show-object-format").strip()
+        if fmt not in ("sha1", "sha256"):
+            raise ToolError(f"git: unknown object format {fmt!r}")
+        self.algo = fmt
+        self.rawlen = hashlib.new(fmt).digest_size
+        self.cache: dict[str, tuple[str, bytes]] = {}
+
+    def oid(self, text: str | bytes) -> str:
+        s = text.decode("ascii", "replace") if isinstance(text, bytes) else text
+        if len(s) != 2 * self.rawlen or not re.fullmatch(r"[0-9a-f]+", s):
+            raise GateError(f"malformed object id {s[:80]!r}")
+        return s
+
+    def fetch(self, oids) -> None:
+        """Read and verify every id not yet cached, in batches through one `cat-file --batch` each."""
+        todo = sorted({self.oid(o) for o in oids} - self.cache.keys())
+        for i in range(0, len(todo), _BATCH):
+            chunk = todo[i:i + _BATCH]
+            p = self.g.run("cat-file", "--batch", data="".join(f"{o}\n" for o in chunk).encode())
+            if p.returncode != 0:
+                raise ToolError(f"git cat-file failed: {p.stderr.decode(errors='replace').strip()}")
+            out, pos = p.stdout, 0
+            for oid in chunk:
+                nl = out.find(b"\n", pos)
+                head = out[pos:nl].decode("ascii", "replace").split() if nl >= 0 else []
+                if head[1:] == ["missing"]:
+                    raise GateError(f"object {oid[:12]} is missing")
+                if len(head) != 3 or head[0] != oid or not head[2].isdigit():
+                    raise ToolError("git cat-file: unexpected output")
+                typ, size = head[1], int(head[2])
+                raw, end = out[nl + 1:nl + 1 + size], nl + 1 + size
+                if len(raw) != size or out[end:end + 1] != b"\n":
+                    raise ToolError("git cat-file: truncated output")
+                pos = end + 1
+                actual = hashlib.new(self.algo, typ.encode() + b" %d\0" % size + raw).hexdigest()
+                if actual != oid:
+                    raise GateError(f"object {oid[:12]} hash mismatch (content hashes to {actual[:12]}); "
+                                    "the repository is corrupt or was tampered with")
+                self.cache[oid] = (typ, raw)
+
+    def type(self, oid: str) -> str:
+        self.fetch([oid])
+        return self.cache[oid][0]
+
+    def read(self, oid: str, typ: str) -> bytes:
+        actual = self.type(oid)
+        if actual != typ:
+            raise GateError(f"object {oid[:12]} is a {actual}, expected a {typ}")
+        return self.cache[oid][1]
+
+    def entry(self, tree: str, name: bytes) -> tuple[bytes, str] | None:
+        """(mode, id) of `name` in a verified tree, parsed from its binary entries."""
+        raw, i, found = self.read(tree, "tree"), 0, None
+        while i < len(raw):
+            sp = raw.find(b" ", i)
+            nul = raw.find(b"\0", sp + 1) if sp >= 0 else -1
+            if nul < 0 or nul + 1 + self.rawlen > len(raw):
+                raise GateError(f"object {tree[:12]} is a malformed tree")
+            if raw[sp + 1:nul] == name:
+                if found:
+                    raise GateError(f"object {tree[:12]} is a malformed tree (duplicate entry)")
+                found = (raw[i:sp], raw[nul + 1:nul + 1 + self.rawlen].hex())
+            i = nul + 1 + self.rawlen
+        return found
+
+    def commit(self, oid: str) -> tuple[str, list[str]]:
+        """(tree, parents) of a verified commit."""
+        lines = self.read(oid, "commit").partition(b"\n\n")[0].split(b"\n")
+        if not lines[0].startswith(b"tree "):
+            raise GateError(f"object {oid[:12]} is a malformed commit")
+        parents = []
+        for ln in lines[1:]:
+            if not ln.startswith(b"parent "):
+                break
+            parents.append(self.oid(ln[7:]))
+        return self.oid(lines[0][5:]), parents
+
+    def signers_entry(self, commit: str) -> tuple[bytes, str] | None:
+        """(mode, id) of `.req2spec/allowed_signers` in a commit, resolved through verified trees."""
+        d = self.entry(self.commit(commit)[0], b".req2spec")
+        if d is None or d[0] != b"40000":
+            return None
+        return self.entry(d[1], b"allowed_signers")
+
+    def content(self, entry: tuple[bytes, str], commit: str) -> bytes:
+        if entry[0] not in _REGULAR:
+            raise GateError(f"allowed_signers in commit {commit[:8]} is not a regular file")
+        return self.read(entry[1], "blob")
+
+    def signers(self, commit: str) -> bytes:
+        e = self.signers_entry(commit)
+        if e is None:
+            raise GateError("allowed_signers is not committed")
+        return self.content(e, commit)
+
+
+def _history(objs: _Objects, head: str):
+    """Every commit reachable from `head` through verified parent lines (newest first), each
+    commit's parents, and each commit's signers entry. `rev-list` only pre-fetches objects: the
+    walk itself trusts nothing git parsed. All reachable commits are walked (fine for v1 repos)."""
+    hint = objs.g.run("rev-list", head)
+    if hint.returncode == 0:
+        try:
+            objs.fetch(hint.stdout.split())
+        except GateError:
+            pass  # a bad object off the verified walk is irrelevant; one on it is reported below
+    order: list[str] = []
+    parents: dict[str, list[str]] = {}
+    seen, frontier = {head}, [head]
+    while frontier:
+        objs.fetch(frontier)
+        nxt = []
+        for c in frontier:
+            order.append(c)
+            parents[c] = objs.commit(c)[1]
+            for q in parents[c]:
+                if q not in seen:
+                    seen.add(q)
+                    nxt.append(q)
+        frontier = nxt
+    roots = {c: objs.commit(c)[0] for c in order}
+    objs.fetch(roots.values())
+    subs = {}
+    for c, t in roots.items():
+        d = objs.entry(t, b".req2spec")
+        subs[c] = d[1] if d and d[0] == b"40000" else None
+    objs.fetch(s for s in subs.values() if s)
+    entries = {c: objs.entry(s, b"allowed_signers") if s else None for c, s in subs.items()}
+    for t in set(roots.values()):  # root trees can be large; keep only what later checks read
+        objs.cache.pop(t, None)
+    return order, parents, entries
+
+
+def _commit_signature(raw: bytes, algo: str) -> tuple[bytes, bytes] | None:
+    """(signed payload, SSH signature) of verified commit bytes, split as git splits them."""
+    want = b"gpgsig" if algo == "sha1" else b"gpgsig-sha256"
+    head, sep, body = raw.partition(b"\n\n")
+    keep: list[bytes] = []
+    sigs: dict[bytes, list[bytes]] = {}
+    cur = None
+    for ln in head.split(b"\n"):
+        if ln.startswith(b" ") and cur is not None:
+            sigs[cur].append(ln[1:])
+            continue
+        cur = None
+        name = ln.split(b" ", 1)[0]
+        if name in (b"gpgsig", b"gpgsig-sha256"):
+            if name in sigs:
+                return None
+            cur, sigs[name] = name, [ln[len(name) + 1:]]
+            continue
+        keep.append(ln)
+    if want not in sigs or sigs[want][0] != _SSH_SIG.encode():
+        return None
+    return b"\n".join(keep) + sep + body, b"\n".join(sigs[want]) + b"\n"
+
+
+def _tag_signature(raw: bytes) -> tuple[bytes, bytes] | None:
+    """(signed payload, SSH signature) of verified tag bytes; exactly one signature block."""
+    marker = b"\n" + _SSH_SIG.encode()
+    i = raw.find(marker)
+    if i < 0 or raw.find(marker, i + 1) >= 0 or b"-----BEGIN PGP" in raw[i:]:
+        return None
+    return raw[:i + 1], raw[i + 1:]
+
+
+def _ssh_verify(keygen: str, payload: bytes, sig: bytes, allowed: bytes) -> tuple[str, str] | None:
+    """(principal, key fingerprint) when `sig` over `payload` is good for a key in `allowed`.
+
+    Runs ssh-keygen the way git does (find-principals, then verify in namespace "git"), but on the
+    hash-verified bytes the gate read itself."""
     with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td) / "allowed_signers"
-        tmp.write_text(own.stdout, encoding="utf-8")
-        r = g.run("verify-commit", sha, allowed=tmp)
-    m = _GOOD_SIG.search(r.stdout + r.stderr)
-    if r.returncode != 0 or not m or m.group(2) != trusted:
+        a, s = Path(td) / "allowed_signers", Path(td) / "payload.sig"
+        a.write_bytes(allowed)
+        s.write_bytes(sig)
+        try:
+            found = subprocess.run([keygen, "-Y", "find-principals", "-f", str(a), "-s", str(s)],
+                                   capture_output=True, timeout=60)
+            if found.returncode != 0:
+                return None
+            for principal in found.stdout.decode(errors="replace").splitlines():
+                if not principal.strip():
+                    continue
+                r = subprocess.run([keygen, "-Y", "verify", "-n", "git", "-f", str(a),
+                                    "-I", principal.strip(), "-s", str(s)],
+                                   input=payload, capture_output=True, timeout=60)
+                m = _GOOD_SIG.search((r.stdout + r.stderr).decode(errors="replace"))
+                if r.returncode == 0 and m:
+                    return m.group(1), m.group(2)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ToolError(f"ssh-keygen: not usable: {e}") from e
+    return None
+
+
+def _verify_commit(g: _Git, objs: _Objects, sha: str, allowed: bytes) -> tuple[str, str] | None:
+    split = _commit_signature(objs.read(sha, "commit"), objs.algo)
+    return _ssh_verify(g.keygen, *split, allowed) if split else None
+
+
+def _verify_root(g: _Git, objs: _Objects, sha: str, entry, trusted: str) -> None:
+    bad = GateError(f"allowed_signers root commit {sha[:8]} not signed by the trusted key")
+    if entry is None:
+        raise bad
+    res = _verify_commit(g, objs, sha, objs.content(entry, sha))
+    if not res or res[1] != trusted:
         raise bad
 
 
-def verify_signers_file(repo: Path, g: _Git | None = None) -> None:
-    g = g or _Git(repo)
+def _verify_history(g: _Git, objs: _Objects, head: str, trusted: str) -> None:
+    """Every commit whose signers entry differs from a parent's (what `git log --full-history`
+    lists, recomputed from verified objects) is authorized: by a key listed in its first parent's
+    signers file, or, when that parent has none, by the trusted key with its own signers file."""
+    order, parents, entries = _history(objs, head)
+    if entries[head] is None:
+        raise GateError("allowed_signers is not committed")
+    for c in reversed(order):
+        e, ps = entries[c], parents[c]
+        changed = any(entries[p] != e for p in ps) if ps else e is not None
+        if not changed:
+            continue
+        base = entries[ps[0]] if ps else None
+        if base is None and e is not None:
+            _verify_root(g, objs, c, e, trusted)
+            continue
+        if base is None or not _verify_commit(g, objs, c, objs.content(base, ps[0])):
+            raise GateError(f"allowed_signers changed by unsigned or unauthorized commit {c[:8]}")
+
+
+def verify_signers_file(repo: Path, g: _Git | None = None) -> bytes:
+    """Check the signers file's history; return its verified content at HEAD."""
+    return _verify_signers(repo, g or _Git(repo))[1]
+
+
+def _verify_signers(repo: Path, g: _Git) -> tuple[_Objects, bytes]:
     f = repo / SIGNERS
     if not f.is_file():
         raise GateError(f"{SIGNERS} not found")
     _require_full_history(g)
+    objs = _Objects(g)
+    h = g.run("rev-parse", "--verify", "-q", "HEAD")
+    if h.returncode != 0 or not h.stdout.strip():
+        raise GateError("allowed_signers is not committed")
+    head = objs.oid(h.stdout.strip())
+    trusted = _trusted_key(g)
+    _verify_history(g, objs, head, trusted)
+    content = objs.signers(head)
     listed = g.ok("ls-files", "-v", "--", SIGNERS).strip()
     if not listed:
         raise GateError("allowed_signers is not committed")
@@ -256,35 +490,28 @@ def verify_signers_file(repo: Path, g: _Git | None = None) -> None:
         raise GateError("allowed_signers has uncommitted changes")
     if g.ok("status", "--porcelain", "--", SIGNERS).strip():
         raise GateError("allowed_signers has uncommitted changes")
-    head = _head_signers(g)
-    if f.read_text(encoding="utf-8") != head:
+    if f.read_bytes() != content:
         raise GateError("allowed_signers has uncommitted changes")
-    commits = g.ok("log", "--full-history", "--reverse", "--format=%H", "--", SIGNERS).split()
-    if not commits:
-        raise GateError("allowed_signers is not committed")
-    trusted = _trusted_key(g)
-    for i, sha in enumerate(commits):
-        if i == 0:
-            _verify_root(g, sha, trusted)
-            continue
-        bad = GateError(f"allowed_signers changed by unsigned or unauthorized commit {sha[:8]}")
-        parent = g.run("show", f"{sha}^:{SIGNERS}")
-        if parent.returncode != 0:
-            raise bad
-        raw = g.ok("cat-file", "commit", sha)
-        if _SSH_SIG not in raw:
-            raise bad
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td) / "allowed_signers"
-            tmp.write_text(parent.stdout, encoding="utf-8")
-            r = g.run("verify-commit", sha, allowed=tmp)
-        if r.returncode != 0 or not _GOOD_SIG.search(r.stdout + r.stderr):
-            raise bad
+    return objs, content
 
 
-def _tag_body(raw: str) -> str:
-    body = raw.partition("\n\n")[2]
-    return body.split(_SSH_SIG)[0].rstrip("\n")
+def _verify_tag(g: _Git, objs: _Objects, tag: str, gate: int, digest: str, allowed: bytes) -> str:
+    """Principal of the signed tag `tag`, read and hash-verified by the gate itself."""
+    ref = g.run("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
+    oid = ref.stdout.strip() if ref.returncode == 0 else ""
+    if not oid or objs.type(objs.oid(oid)) != "tag":
+        raise GateError(f"no approval tag {tag}; run `req2spec summary {gate}`")
+    raw = objs.read(oid, "tag")
+    split = _tag_signature(raw)
+    res = _ssh_verify(g.keygen, *split, allowed) if split else None
+    if not res:
+        raise GateError("signature not valid or signer not allowed")
+    headers, _, body = split[0].partition(b"\n\n")
+    if f"tag {tag}".encode() not in headers.split(b"\n"):
+        raise GateError(f"tag object is not named {tag}")
+    if body.rstrip(b"\n") != tag_message(gate, digest).encode():
+        raise GateError(f"stale digest; run `req2spec summary {gate}` again")
+    return res[0]
 
 
 def approve(repo: Path, task_dir: Path, gate: int) -> str:
@@ -296,24 +523,9 @@ def approve(repo: Path, task_dir: Path, gate: int) -> str:
     if status is not st.Status.VERIFIED:
         raise GateError(f"step {n} is {status.value}")
     g = _Git(repo)
-    verify_signers_file(repo, g)
+    objs, allowed = _verify_signers(repo, g)
     digest = gate_digest(repo, task_dir, gate)
-    tag = tag_name(state.task, gate, digest)
-    ref = g.run("rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{tag}}")
-    if ref.returncode != 0 or not ref.stdout.strip():
-        raise GateError(f"no approval tag {tag}; run `req2spec summary {gate}`")
-    oid = ref.stdout.strip()
-    raw = g.ok("cat-file", "tag", oid)
-    with tempfile.TemporaryDirectory() as td:
-        allowed = Path(td) / "allowed_signers"
-        allowed.write_text(_head_signers(g), encoding="utf-8")
-        r = g.run("verify-tag", oid, allowed=allowed)
-    m = _GOOD_SIG.search(r.stdout + r.stderr)
-    if r.returncode != 0 or not m or _SSH_SIG not in raw:
-        raise GateError("signature not valid or signer not allowed")
-    principal = m.group(1)
-    if _tag_body(raw) != tag_message(gate, digest):
-        raise GateError(f"stale digest; run `req2spec summary {gate}` again")
+    principal = _verify_tag(g, objs, tag_name(state.task, gate, digest), gate, digest, allowed)
     state.steps[n].status = st.Status.APPROVED
     snap = {"gate": gate, "digest": digest,
             "properties": _step3_properties(repo, state.task),

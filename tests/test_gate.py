@@ -449,3 +449,153 @@ def test_d1_wrong_trusted_key_refused(gated):
     _tag(gated)
     with pytest.raises(GateError, match="root commit .* not signed by the trusted key"):
         approve(gated.repo, gated.task_dir, 1)
+
+
+# --- git objects re-hashed (git does not re-hash loose objects on read) ------
+
+def _oid(gated, rev):
+    return gated.git.run("rev-parse", rev).strip()
+
+
+def _overwrite_loose(gated, oid, typ, content: bytes):
+    """Replace a loose object's file with different content under the same id (git makes it 0444)."""
+    import os
+    import zlib
+    p = gated.repo / ".git" / "objects" / oid[:2] / oid[2:]
+    assert p.is_file(), f"{oid} is not loose"
+    os.chmod(p, 0o644)
+    p.write_bytes(zlib.compress(typ.encode() + b" %d\0" % len(content) + content))
+
+
+def _tree_entries(raw: bytes):
+    out, i = [], 0
+    while i < len(raw):
+        sp, nul = raw.index(b" ", i), raw.index(b"\0", i)
+        out.append((raw[i:sp], raw[sp + 1:nul], raw[nul + 1:nul + 21]))
+        i = nul + 21
+    return out
+
+
+def _git_bytes(gated, *args, data: bytes | None = None) -> bytes:
+    import os
+    import subprocess
+    return subprocess.run(["git", "-C", str(gated.repo), *args], input=data, capture_output=True,
+                          check=True, env={**os.environ, "GIT_CONFIG_GLOBAL": str(gated.git.global_config),
+                                           "GIT_CONFIG_NOSYSTEM": "1"}).stdout
+
+
+def _evil_signers(gated) -> bytes:
+    return _signers(gated).read_bytes() + f"stranger {gated.git.pubs['stranger']}\n".encode()
+
+
+def _checkout_signers_clean(gated):
+    """Rewrite the signers worktree file from the index and keep the index stat-clean (not racy)."""
+    import os
+    import time
+    _signers(gated).unlink()
+    gated.git.run("checkout", "--", SIGNERS)
+    later = time.time() + 5
+    os.utime(gated.repo / ".git" / "index", (later, later))
+
+
+def test_h1_tampered_loose_signers_blob_refused(gated):
+    blob = _oid(gated, f"HEAD:{SIGNERS}")
+    evil = _evil_signers(gated)
+    _overwrite_loose(gated, blob, "blob", evil)
+    # index and worktree agree with what git now (wrongly) reads, so only the hash betrays it
+    _checkout_signers_clean(gated)
+    assert _signers(gated).read_bytes() == evil
+    assert gated.git.run("status", "--porcelain", "--", SIGNERS) == ""
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match=f"object {blob[:12]}.*hash mismatch"):
+        approve(gated.repo, gated.task_dir, 1)
+    assert load_state(gated.task_dir).steps[3].status is Status.VERIFIED
+
+
+def test_h2_tampered_tree_refused(gated):
+    evil = _evil_signers(gated)
+    blob = _git_bytes(gated, "hash-object", "-w", "--stdin", data=evil).decode().strip()
+    sub = _git_bytes(gated, "mktree", data=f"100644 blob {blob}\tallowed_signers\n".encode())
+    sub = bytes.fromhex(sub.decode().strip())
+    # every commit's root tree points .req2spec at the evil subtree; commit ids and signatures unchanged
+    for t in set(gated.git.run("log", "--format=%T").split()):
+        raw = b"".join(m + b" " + n + b"\0" + (sub if n == b".req2spec" else i)
+                       for m, n, i in _tree_entries(_git_bytes(gated, "cat-file", "tree", t)))
+        _overwrite_loose(gated, t, "tree", raw)
+    gated.git.run("update-index", "--cacheinfo", f"100644,{blob},{SIGNERS}")
+    _checkout_signers_clean(gated)
+    assert _git_bytes(gated, "show", f"HEAD:{SIGNERS}") == evil
+    # (this git's `status` happens to re-hash trees and fails; the gate must not rely on that)
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="hash mismatch"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_h3_tampered_signed_commit_refused(gated):
+    root = gated.git.run("rev-list", "--max-parents=0", "HEAD").strip()
+    raw = _git_bytes(gated, "cat-file", "commit", root)
+    assert b"-----BEGIN SSH SIGNATURE-----" in raw
+    _overwrite_loose(gated, root, "commit", raw.replace(b"allowed signers", b"allowed signerz"))
+    _tag(gated)
+    with pytest.raises(GateError, match=f"object {root[:12]}.*hash mismatch"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_h3_tampered_tag_refused(gated):
+    _tag(gated)
+    d = gate_digest(gated.repo, gated.task_dir, 1)
+    oid = _oid(gated, f"refs/tags/{tag_name(gated.task, 1, d)}")
+    raw = _git_bytes(gated, "cat-file", "tag", oid)
+    _overwrite_loose(gated, oid, "tag", raw.replace(b"tagger Test", b"tagger Tost"))
+    with pytest.raises(GateError, match="hash mismatch"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_h4_packed_objects_approve(gated):
+    _stranger_in_signers(gated)
+    gated.git.commit_all("add stranger", key="architect")
+    _tag(gated, key="stranger")
+    gated.git.run("gc", "-q", "--prune=now")
+    assert not list((gated.repo / ".git" / "objects").glob("[0-9a-f][0-9a-f]/*"))
+    assert approve(gated.repo, gated.task_dir, 1) == "stranger"
+
+
+def test_h5_signers_change_in_merged_branch_needs_signature(gated):
+    """The trusted list comes from the gate's own walk over every parent, not only first parents."""
+    gated.git.run("checkout", "-q", "-b", "side")
+    _stranger_in_signers(gated)
+    gated.git.commit_all("unsigned add")
+    gated.git.run("checkout", "-q", "main")
+    gated.git.run("merge", "-q", "--no-ff", "--no-gpg-sign", "-m", "merge side", "side")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="unsigned or unauthorized commit"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_h6_sha256_repository_objects_verified(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    repo = tmp_path / "r"
+    repo.mkdir()
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, check=True,
+                              env=dict(os.environ)).stdout.decode()
+
+    git("init", "-q", "--object-format=sha256")
+    (repo / ".req2spec").mkdir()
+    (repo / ".req2spec" / "allowed_signers").write_text("x y\n")
+    git("add", "-A")
+    git("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--no-gpg-sign", "-m", "m")
+    head = git("rev-parse", "HEAD").strip()
+    assert len(head) == 64
+    objs = gate_mod._Objects(gate_mod._Git(repo))
+    assert objs.signers(head) == b"x y\n"
+    blob = git("rev-parse", f"HEAD:{SIGNERS}").strip()
+    p = repo / ".git" / "objects" / blob[:2] / blob[2:]
+    os.chmod(p, 0o644)
+    p.write_bytes(__import__("zlib").compress(b"blob 4\0evil"))
+    with pytest.raises(GateError, match="hash mismatch"):
+        gate_mod._Objects(gate_mod._Git(repo)).signers(head)
