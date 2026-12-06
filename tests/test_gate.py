@@ -240,21 +240,33 @@ def test_c3a_fake_ssh_program_ignored(gated, tmp_path):
 
 @pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg not installed (attack-path test only)")
 def test_c3b_openpgp_signed_signers_commit_refused(gated, tmp_path, monkeypatch):
-    import tempfile
-    home = Path(tempfile.mkdtemp(prefix="gnupg", dir="/tmp"))
-    monkeypatch.setenv("GNUPGHOME", str(home))
     import subprocess
-    subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
-                    "attacker <a@example.com>", "ed25519", "sign", "never"],
-                   check=True, capture_output=True)
-    _stranger_in_signers(gated)
-    gated.git.run("add", SIGNERS)
-    gated.git.run("-c", "gpg.format=openpgp", "-c", "user.signingkey=attacker", "commit", "-S",
-                  "-m", "pgp signed")
-    _tag(gated, key="stranger")
-    gated.git.run("config", "gpg.format", "openpgp")
-    with pytest.raises(GateError, match="allowed_signers changed by unsigned or unauthorized commit"):
-        approve(gated.repo, gated.task_dir, 1)
+    import tempfile
+    home = tmp_path / "gnupg"
+    home.mkdir(mode=0o700)
+    # gpg-agent sockets live under GNUPGHOME and macOS limits socket paths to ~104 chars,
+    # so reach the tmp_path home through a short symlink.
+    short = Path(tempfile.mkdtemp(prefix="g", dir="/tmp"))
+    link = short / "h"
+    link.symlink_to(home)
+    monkeypatch.setenv("GNUPGHOME", str(link))
+    try:
+        subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
+                        "attacker <a@example.com>", "ed25519", "sign", "never"],
+                       check=True, capture_output=True)
+        _stranger_in_signers(gated)
+        gated.git.run("add", SIGNERS)
+        gated.git.run("-c", "gpg.format=openpgp", "-c", "user.signingkey=attacker", "commit", "-S",
+                      "-m", "pgp signed")
+        _tag(gated, key="stranger")
+        gated.git.run("config", "gpg.format", "openpgp")
+        with pytest.raises(GateError,
+                           match="allowed_signers changed by unsigned or unauthorized commit"):
+            approve(gated.repo, gated.task_dir, 1)
+    finally:
+        subprocess.run(["gpgconf", "--kill", "gpg-agent"], capture_output=True)
+        link.unlink()
+        short.rmdir()
 
 
 def test_c4_shallow_repository_refused(gated):
@@ -314,4 +326,69 @@ def test_i5_broken_ssh_keygen_is_tool_error(gated, tmp_path, monkeypatch):
 def test_git_failure_is_tool_error_not_clean(gated):
     (gated.repo / ".git" / "index").write_bytes(b"garbage")
     with pytest.raises(ToolError):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_n1_grafts_file_refused(gated):
+    _stranger_in_signers(gated)
+    gated.git.commit_all("add stranger")
+    unsigned = gated.git.run("rev-parse", "HEAD").strip()
+    (gated.repo / ".git" / "info").mkdir(exist_ok=True)
+    (gated.repo / ".git" / "info" / "grafts").write_text(unsigned + "\n")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="repository uses grafts"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_n1_n2_every_git_call_is_pinned(gated, monkeypatch):
+    """A hand-patched commit-graph is too brittle to build; assert every git call disables it."""
+    calls = []
+    real = gate_mod.subprocess.run
+
+    def spy(cmd, *a, **kw):
+        if str(cmd[0]).endswith("git"):
+            calls.append((cmd, kw.get("env") or {}))
+        return real(cmd, *a, **kw)
+
+    _tag(gated)
+    monkeypatch.setattr(gate_mod.subprocess, "run", spy)
+    monkeypatch.setenv("GIT_GRAFT_FILE", "/tmp/attacker-grafts")
+    monkeypatch.setenv("GIT_DIR", "/tmp/elsewhere")
+    approve(gated.repo, gated.task_dir, 1)
+    assert calls
+    for cmd, env in calls:
+        assert "core.commitGraph=false" in cmd and "--no-replace-objects" in cmd
+        assert any(c.startswith("gpg.ssh.program=/") for c in cmd) and "gpg.program=false" in cmd
+        assert env["GIT_GRAFT_FILE"] == gate_mod.NO_GRAFTS
+        assert env["GIT_NO_REPLACE_OBJECTS"] == "1" and "GIT_DIR" not in env
+
+
+def test_d1_orphan_root_signed_by_stranger_refused(gated):
+    gated.git.run("checkout", "-q", "--orphan", "evil")
+    (_signers(gated)).write_text(f"stranger {gated.git.pubs['stranger']}\n")
+    gated.git.commit_all("fresh root", key="stranger")
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="allowed_signers root commit .* not signed by the trusted key"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_d1_no_trusted_key_refused(gated):
+    gated.git.set_trusted_key(None)
+    _tag(gated)
+    with pytest.raises(GateError, match="no trusted key; run `git config --global req2spec.trustedKey"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_d1_repo_local_trusted_key_does_not_count(gated):
+    gated.git.set_trusted_key(None)
+    gated.git.run("config", "req2spec.trustedKey", gated.git.fingerprints["architect"])
+    _tag(gated)
+    with pytest.raises(GateError, match="no trusted key"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_d1_wrong_trusted_key_refused(gated):
+    gated.git.set_trusted_key(gated.git.fingerprints["stranger"])
+    _tag(gated)
+    with pytest.raises(GateError, match="root commit .* not signed by the trusted key"):
         approve(gated.repo, gated.task_dir, 1)

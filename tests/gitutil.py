@@ -5,22 +5,26 @@ import os
 import subprocess
 from pathlib import Path
 
-ISOLATED_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-def isolate(monkeypatch) -> None:
-    for k, v in ISOLATED_ENV.items():
-        monkeypatch.setenv(k, v)
+def isolate(monkeypatch, global_config: Path) -> None:
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 class SignedRepo:
-    def __init__(self, root: Path, keys: dict[str, Path]):
+    def __init__(self, root: Path, keys: dict[str, Path], global_config: Path):
         self.root = root
         self.keys = keys
+        self.global_config = global_config
+        self.fingerprints: dict[str, str] = {}
+
+    def set_trusted_key(self, fingerprint: str | None) -> None:
+        text = f"[req2spec]\n\ttrustedKey = {fingerprint}\n" if fingerprint else ""
+        self.global_config.write_text(text)
 
     def run(self, *git_args: str, check: bool = True) -> str:
         p = subprocess.run(["git", "-C", str(self.root), *git_args], capture_output=True,
-                           text=True, env={**os.environ, **ISOLATED_ENV})
+                           text=True, env={**os.environ, "GIT_CONFIG_GLOBAL": str(self.global_config),
+                                "GIT_CONFIG_NOSYSTEM": "1"})
         if check and p.returncode != 0:
             raise RuntimeError(f"git {' '.join(git_args)} failed: {p.stderr}")
         return p.stdout
@@ -47,16 +51,26 @@ def _keygen(path: Path) -> str:
     return Path(f"{path}.pub").read_text().strip()
 
 
+def _fingerprint(path: Path) -> str:
+    p = subprocess.run(["ssh-keygen", "-lf", f"{path}.pub"], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"ssh-keygen -l failed: {p.stderr}")
+    return p.stdout.split()[1]
+
+
 def make_repo(tmp_path: Path, monkeypatch=None) -> SignedRepo:
+    global_config = tmp_path / "gitconfig-global"
     if monkeypatch is not None:
-        isolate(monkeypatch)
+        isolate(monkeypatch, global_config)
     root = tmp_path / "proj"
     root.mkdir()
     keydir = tmp_path / "keys"
     keydir.mkdir()
     keys = {name: keydir / name for name in ("architect", "stranger")}
     pubs = {name: _keygen(path) for name, path in keys.items()}
-    repo = SignedRepo(root, keys)
+    repo = SignedRepo(root, keys, global_config)
+    repo.fingerprints = {name: _fingerprint(path) for name, path in keys.items()}
+    repo.set_trusted_key(repo.fingerprints["architect"])
     repo.pubs = pubs
     repo.run("init", "-q", "-b", "main")
     repo.run("config", "user.name", "Test")

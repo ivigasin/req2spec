@@ -19,7 +19,7 @@ from .hashing import step_fingerprint
 GATES: dict[int, int] = {1: 3, 2: 4, 3: 8}
 SIGNERS = ".req2spec/allowed_signers"
 
-_GOOD_SIG = re.compile(r'Good "git" signature for (\S+) with')
+_GOOD_SIG = re.compile(r'Good "git" signature for (\S+) with \S+ key (\S+)')
 
 
 def _which(name: str) -> str | None:
@@ -27,7 +27,7 @@ def _which(name: str) -> str | None:
 
 
 def _ssh_keygen() -> str:
-    """Absolute path of a runnable ssh-keygen, resolved at call time."""
+    """Absolute path of a runnable ssh-keygen."""
     path = _which("ssh-keygen")
     if not path:
         raise ToolError("ssh-keygen: not found")
@@ -38,36 +38,48 @@ def _ssh_keygen() -> str:
     return str(Path(path).resolve())
 
 
+NO_GRAFTS = "/nonexistent/req2spec-no-grafts"
+
+
 def _env() -> dict[str, str]:
     keep = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in keep}
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_GRAFT_FILE"] = NO_GRAFTS
     return env
 
 
-def _git(repo: Path, *args: str, allowed: Path | None = None) -> subprocess.CompletedProcess:
-    """Run git with signing pinned to ssh-keygen, no replace objects and a scrubbed environment."""
-    git = _which("git")
-    if not git:
-        raise ToolError("git: not found")
-    cfg = ["gpg.format=ssh", f"gpg.ssh.program={_ssh_keygen()}", "gpg.program=false",
-           "gpg.x509.program=false"]
-    if allowed is not None:
-        cfg.append(f"gpg.ssh.allowedSignersFile={allowed}")
-    cmd = [git, "--no-replace-objects", "-C", str(repo)]
-    for c in cfg:
-        cmd += ["-c", c]
-    try:
-        return subprocess.run([*cmd, *args], capture_output=True, text=True, env=_env())
-    except OSError as e:
-        raise ToolError(f"git: not usable: {e}") from e
+class _Git:
+    """git with signing pinned to ssh-keygen, no replace objects/grafts/commit-graph, scrubbed env.
 
+    git and ssh-keygen are resolved and sanity-checked once, when this object is built.
+    """
 
-def _git_ok(repo: Path, *args: str) -> str:
-    p = _git(repo, *args)
-    if p.returncode != 0:
-        raise ToolError(f"git {args[0]} failed: {p.stderr.strip()}")
-    return p.stdout
+    def __init__(self, repo: Path):
+        self.repo = repo
+        self.git = _which("git")
+        if not self.git:
+            raise ToolError("git: not found")
+        self.keygen = _ssh_keygen()
+
+    def run(self, *args: str, allowed: Path | None = None, global_cfg: bool = False):
+        cfg = ["gpg.format=ssh", f"gpg.ssh.program={self.keygen}", "gpg.program=false",
+               "gpg.x509.program=false", "core.commitGraph=false"]
+        if allowed is not None:
+            cfg.append(f"gpg.ssh.allowedSignersFile={allowed}")
+        cmd = [self.git, "--no-replace-objects", "-C", str(self.repo)]
+        for c in cfg:
+            cmd += ["-c", c]
+        try:
+            return subprocess.run([*cmd, *args], capture_output=True, text=True, env=_env())
+        except OSError as e:
+            raise ToolError(f"git: not usable: {e}") from e
+
+    def ok(self, *args: str) -> str:
+        p = self.run(*args)
+        if p.returncode != 0:
+            raise ToolError(f"git {args[0]} failed: {p.stderr.strip()}")
+        return p.stdout
 
 
 def gate_digest(repo: Path, task_dir: Path, gate: int) -> str:
@@ -171,49 +183,83 @@ def summary(repo: Path, task_dir: Path, gate: int) -> str:
 _SSH_SIG = "-----BEGIN SSH SIGNATURE-----"
 
 
-def _require_full_history(repo: Path) -> None:
-    if _git_ok(repo, "rev-parse", "--is-shallow-repository").strip() == "true":
+def _require_full_history(g: _Git) -> None:
+    if g.ok("rev-parse", "--is-shallow-repository").strip() == "true":
         raise GateError("repository is shallow; approval needs full history")
+    common = Path(g.ok("rev-parse", "--git-common-dir").strip())
+    if not common.is_absolute():
+        common = g.repo / common
+    if (common / "info" / "grafts").exists():
+        raise GateError("repository uses grafts; approval needs real history")
 
 
-def _head_signers(repo: Path) -> str:
-    p = _git(repo, "show", f"HEAD:{SIGNERS}")
+def _trusted_key(g: _Git) -> str:
+    p = g.run("config", "--global", "--get", "req2spec.trustedKey")
+    key = p.stdout.strip()
+    if p.returncode not in (0, 1):
+        raise ToolError(f"git config failed: {p.stderr.strip()}")
+    if not key:
+        raise GateError("no trusted key; run `git config --global req2spec.trustedKey <fingerprint>` once")
+    return key
+
+
+def _head_signers(g: _Git) -> str:
+    p = g.run("show", f"HEAD:{SIGNERS}")
     if p.returncode != 0:
         raise GateError("allowed_signers is not committed")
     return p.stdout
 
 
-def verify_signers_file(repo: Path) -> None:
+def _verify_root(g: _Git, sha: str, trusted: str) -> None:
+    bad = GateError(f"allowed_signers root commit {sha[:8]} not signed by the trusted key")
+    own = g.run("show", f"{sha}:{SIGNERS}")
+    if own.returncode != 0 or _SSH_SIG not in g.ok("cat-file", "commit", sha):
+        raise bad
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "allowed_signers"
+        tmp.write_text(own.stdout, encoding="utf-8")
+        r = g.run("verify-commit", sha, allowed=tmp)
+    m = _GOOD_SIG.search(r.stdout + r.stderr)
+    if r.returncode != 0 or not m or m.group(2) != trusted:
+        raise bad
+
+
+def verify_signers_file(repo: Path, g: _Git | None = None) -> None:
+    g = g or _Git(repo)
     f = repo / SIGNERS
     if not f.is_file():
         raise GateError(f"{SIGNERS} not found")
-    _require_full_history(repo)
-    listed = _git_ok(repo, "ls-files", "-v", "--", SIGNERS).strip()
+    _require_full_history(g)
+    listed = g.ok("ls-files", "-v", "--", SIGNERS).strip()
     if not listed:
         raise GateError("allowed_signers is not committed")
     flag = listed[0]
     if flag == "S" or flag.islower():
         raise GateError("allowed_signers has uncommitted changes")
-    if _git_ok(repo, "status", "--porcelain", "--", SIGNERS).strip():
+    if g.ok("status", "--porcelain", "--", SIGNERS).strip():
         raise GateError("allowed_signers has uncommitted changes")
-    head = _head_signers(repo)
+    head = _head_signers(g)
     if f.read_text(encoding="utf-8") != head:
         raise GateError("allowed_signers has uncommitted changes")
-    commits = _git_ok(repo, "log", "--full-history", "--reverse", "--format=%H", "--", SIGNERS).split()
+    commits = g.ok("log", "--full-history", "--reverse", "--format=%H", "--", SIGNERS).split()
     if not commits:
         raise GateError("allowed_signers is not committed")
-    for sha in commits[1:]:
+    trusted = _trusted_key(g)
+    for i, sha in enumerate(commits):
+        if i == 0:
+            _verify_root(g, sha, trusted)
+            continue
         bad = GateError(f"allowed_signers changed by unsigned or unauthorized commit {sha[:8]}")
-        parent = _git(repo, "show", f"{sha}^:{SIGNERS}")
+        parent = g.run("show", f"{sha}^:{SIGNERS}")
         if parent.returncode != 0:
             raise bad
-        raw = _git_ok(repo, "cat-file", "commit", sha)
+        raw = g.ok("cat-file", "commit", sha)
         if _SSH_SIG not in raw:
             raise bad
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td) / "allowed_signers"
             tmp.write_text(parent.stdout, encoding="utf-8")
-            r = _git(repo, "verify-commit", sha, allowed=tmp)
+            r = g.run("verify-commit", sha, allowed=tmp)
         if r.returncode != 0 or not _GOOD_SIG.search(r.stdout + r.stderr):
             raise bad
 
@@ -231,18 +277,19 @@ def approve(repo: Path, task_dir: Path, gate: int) -> str:
     status = state.steps[n].status
     if status is not st.Status.VERIFIED:
         raise GateError(f"step {n} is {status.value}")
-    verify_signers_file(repo)
+    g = _Git(repo)
+    verify_signers_file(repo, g)
     digest = gate_digest(repo, task_dir, gate)
     tag = tag_name(state.task, gate, digest)
-    ref = _git(repo, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{tag}}")
+    ref = g.run("rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{tag}}")
     if ref.returncode != 0 or not ref.stdout.strip():
         raise GateError(f"no approval tag {tag}; run `req2spec summary {gate}`")
     oid = ref.stdout.strip()
-    raw = _git_ok(repo, "cat-file", "tag", oid)
+    raw = g.ok("cat-file", "tag", oid)
     with tempfile.TemporaryDirectory() as td:
         allowed = Path(td) / "allowed_signers"
-        allowed.write_text(_head_signers(repo), encoding="utf-8")
-        r = _git(repo, "verify-tag", oid, allowed=allowed)
+        allowed.write_text(_head_signers(g), encoding="utf-8")
+        r = g.run("verify-tag", oid, allowed=allowed)
     m = _GOOD_SIG.search(r.stdout + r.stderr)
     if r.returncode != 0 or not m or _SSH_SIG not in raw:
         raise GateError("signature not valid or signer not allowed")
