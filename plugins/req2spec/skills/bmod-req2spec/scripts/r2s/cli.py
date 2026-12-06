@@ -71,7 +71,10 @@ def _project_root(arg: str | None) -> Path:
         if not root.is_dir():
             raise _Usage(f"project root not found: {arg}")
         return root
-    p = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    try:
+        p = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except OSError as e:
+        raise ToolError(f"git: not found ({e})") from e
     if p.returncode != 0:
         raise _Usage("cannot determine project root; pass --project-root")
     return Path(p.stdout.strip()).resolve()
@@ -198,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     except _Usage as e:
         _err(f"usage error: {e}")
         return 3
+    except ToolError as e:
+        _err(str(e))
+        return 2
     paths.export_tool_env(repo)
     task_dir = paths.run_dir(container)
     if args.command == "init":
@@ -224,6 +230,9 @@ def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
         except GateError as e:
             _err(str(e))
             return 1
+        except ToolError as e:
+            _err(str(e))
+            return 2
         return 0
     if args.command == "approve":
         try:
@@ -231,6 +240,9 @@ def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
         except GateError as e:
             _err(str(e))
             return 1
+        except ToolError as e:
+            _err(str(e))
+            return 2
         state.steps.update(st.load_state(task_dir).steps)
         print(f"approved by {principal}")
         return 0

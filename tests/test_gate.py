@@ -1,9 +1,12 @@
 import json
+from pathlib import Path
+import shutil
 
 import pytest
 
 from r2s import journal
-from r2s.errors import GateError
+from r2s import gate as gate_mod
+from r2s.errors import GateError, ToolError
 from r2s.gate import (SIGNERS, approve, gate_digest, summary, tag_message, tag_name)
 from r2s.state import Status, load_state
 from r2s import registry
@@ -55,7 +58,7 @@ def test_stranger_signature_refused(gated):
 def test_approve_refuses_after_edit(gated):
     _tag(gated)
     (gated.task_dir / "02-assumptions.md").write_text("edited")
-    with pytest.raises(GateError):
+    with pytest.raises(GateError, match="step 3 is"):
         approve(gated.repo, gated.task_dir, 1)
     assert load_state(gated.task_dir).steps[3].status is not Status.APPROVED
 
@@ -167,3 +170,148 @@ def test_registry_status_follows_gate_1(gated):
     assert statuses() == {"approved"}
     assert gated.cli("rollback", "3") == 0
     assert statuses() == {"draft"}
+
+
+def test_cross_cutting_none_without_boundaries(gated):
+    (gated.task_dir / "04-boundaries.md").write_text("# Boundaries\n")
+    (gated.task_dir / "boundaries.yaml").write_text("crosscutting_mechanisms: {}\n")
+    s = summary(gated.repo, gated.task_dir, 2)
+    assert "Cross-cutting properties:\nnone" in s
+
+
+# --- forgery paths -----------------------------------------------------------
+
+def _stranger_in_signers(gated):
+    f = _signers(gated)
+    f.write_text(f.read_text() + f"stranger {gated.git.pubs['stranger']}\n")
+
+
+def test_c1_ref_ambiguity_replay_refused(gated):
+    d = gate_digest(gated.repo, gated.task_dir, 1)
+    name, msg = tag_name(gated.task, 1, d), tag_message(1, d)
+    gated.git.sign_tag("old-approval", msg)
+    old = gated.git.run("rev-parse", "refs/tags/old-approval^{tag}").strip()
+    gated.git.run("tag", "-a", name, "-m", msg)
+    gated.git.run("update-ref", f"refs/{name}", old)
+    with pytest.raises(GateError, match="signature not valid"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_c1_lightweight_tag_refused(gated):
+    d = gate_digest(gated.repo, gated.task_dir, 1)
+    gated.git.run("tag", tag_name(gated.task, 1, d))
+    with pytest.raises(GateError, match="no approval tag"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_c1_message_compared_exactly(gated):
+    d = gate_digest(gated.repo, gated.task_dir, 1)
+    gated.git.sign_tag(tag_name(gated.task, 1, d), tag_message(1, d) + "\n\nextra line")
+    with pytest.raises(GateError, match="stale digest"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_c2_hidden_worktree_change_refused(gated, flag):
+    gated.git.run("update-index", flag, SIGNERS)
+    _stranger_in_signers(gated)
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="uncommitted changes"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_signers_never_committed(gated):
+    gated.git.run("rm", "--cached", "-q", SIGNERS)
+    _tag(gated)
+    with pytest.raises(GateError, match="allowed_signers is not committed"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_c3a_fake_ssh_program_ignored(gated, tmp_path):
+    fake = tmp_path / "fake.sh"
+    fake.write_text('#!/bin/sh\ncase "$*" in *find-principals*) echo architect;; '
+                    '*) echo \'Good "git" signature for architect with ED25519 key SHA256:x\';; esac\n')
+    fake.chmod(0o755)
+    _tag(gated, key="stranger")
+    gated.git.run("config", "gpg.ssh.program", str(fake))
+    with pytest.raises(GateError, match="signature not valid"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+@pytest.mark.skipif(shutil.which("gpg") is None, reason="gpg not installed (attack-path test only)")
+def test_c3b_openpgp_signed_signers_commit_refused(gated, tmp_path, monkeypatch):
+    import tempfile
+    home = Path(tempfile.mkdtemp(prefix="gnupg", dir="/tmp"))
+    monkeypatch.setenv("GNUPGHOME", str(home))
+    import subprocess
+    subprocess.run(["gpg", "--batch", "--passphrase", "", "--quick-generate-key",
+                    "attacker <a@example.com>", "ed25519", "sign", "never"],
+                   check=True, capture_output=True)
+    _stranger_in_signers(gated)
+    gated.git.run("add", SIGNERS)
+    gated.git.run("-c", "gpg.format=openpgp", "-c", "user.signingkey=attacker", "commit", "-S",
+                  "-m", "pgp signed")
+    _tag(gated, key="stranger")
+    gated.git.run("config", "gpg.format", "openpgp")
+    with pytest.raises(GateError, match="allowed_signers changed by unsigned or unauthorized commit"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_c4_shallow_repository_refused(gated):
+    head = gated.git.run("rev-parse", "HEAD").strip()
+    (gated.repo / ".git" / "shallow").write_text(head + "\n")
+    _tag(gated)
+    with pytest.raises(GateError, match="repository is shallow"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_c4_replace_object_ignored(gated):
+    key = str(gated.git.keys["architect"])
+    gated.git.run("checkout", "-q", "-b", "side")
+    _stranger_in_signers(gated)
+    gated.git.run("add", SIGNERS)
+    gated.git.run("-c", f"user.signingkey={key}", "commit", "-S", "-m", "signed")
+    signed = gated.git.run("rev-parse", "HEAD").strip()
+    gated.git.run("checkout", "-q", "main")
+    _stranger_in_signers(gated)
+    gated.git.run("add", SIGNERS)
+    gated.git.run("commit", "--no-gpg-sign", "-m", "unsigned")
+    unsigned = gated.git.run("rev-parse", "HEAD").strip()
+    gated.git.run("replace", unsigned, signed)
+    _tag(gated, key="stranger")
+    with pytest.raises(GateError, match="unsigned or unauthorized commit"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_i5_missing_git_is_tool_error(gated, monkeypatch):
+    real = shutil.which
+    monkeypatch.setattr(gate_mod, "_which", lambda n: None if n == "git" else real(n))
+    with pytest.raises(ToolError, match="git: not found"):
+        approve(gated.repo, gated.task_dir, 1)
+    assert gated.cli("approve", "1") == 2
+    assert "git" in gated.cli.err
+
+
+def test_i5_missing_ssh_keygen_is_tool_error(gated, monkeypatch):
+    _tag(gated)
+    real = shutil.which
+    monkeypatch.setattr(gate_mod, "_which", lambda n: None if n == "ssh-keygen" else real(n))
+    with pytest.raises(ToolError, match="ssh-keygen: not found"):
+        approve(gated.repo, gated.task_dir, 1)
+    assert gated.cli("approve", "1") == 2
+
+
+def test_i5_broken_ssh_keygen_is_tool_error(gated, tmp_path, monkeypatch):
+    _tag(gated)
+    broken = tmp_path / "ssh-keygen"
+    broken.write_text("not executable")
+    real = shutil.which
+    monkeypatch.setattr(gate_mod, "_which", lambda n: str(broken) if n == "ssh-keygen" else real(n))
+    with pytest.raises(ToolError, match="ssh-keygen"):
+        approve(gated.repo, gated.task_dir, 1)
+
+
+def test_git_failure_is_tool_error_not_clean(gated):
+    (gated.repo / ".git" / "index").write_bytes(b"garbage")
+    with pytest.raises(ToolError):
+        approve(gated.repo, gated.task_dir, 1)
