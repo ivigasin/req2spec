@@ -88,3 +88,22 @@ def test_verification_tagged_assumption_needs_no_command(task):
 def test_missing_file(task):
     (task[1] / "02-assumptions.md").unlink()
     assert sorted(_errors(task)) == ["S2-MISSING-COMMAND CancelOrder", "S2-MISSING-COMMAND PayOrder"]
+
+
+def test_s2_na_needs_em_dash(task):
+    _edit(task[1], "- bounds: n/a — the order total is fixed before payment",
+          "- bounds: n/a - the order total is fixed before payment")
+    assert _errors(task) == ["S2-BAD-VALUE PayOrder/bounds"]
+
+
+def test_s2_bad_line_in_command_section(task):
+    _edit(task[1], "- repeat: A-008", "- repeat A-008")
+    errs = _errors(task)
+    assert errs == ["S2-BAD-LINE - repeat A-008", "S2-MISSING-KEY CancelOrder/repeat"]
+
+
+def test_s2_bad_line_in_answers(task):
+    _edit(task[1], "- **A-010** [CancelOrder/permission]:", "- A-010 [CancelOrder/permission]:")
+    errs = _errors(task)
+    assert errs[0].startswith("S2-BAD-LINE - A-010 [CancelOrder/permission]:")
+    assert "S2-UNDEFINED A-010" in errs

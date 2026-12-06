@@ -1,3 +1,5 @@
+import hashlib
+
 from conftest import CliHelper
 from r2s import documents, fm, paths
 from r2s.checks import CHECKS
@@ -37,10 +39,15 @@ def test_committed_requirements_match_render(task):
     text = (task_dir / "00-requirements.md").read_text(encoding="utf-8")
     assert text == documents.render_requirements(repo, task_dir)
     meta, body = fm.split(text)
-    assert meta == {"task": "epic-order-payment",
-                    "container": "out/initiative-shop/tickets/epic-order-payment",
-                    "sources": ["out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md",
-                                PRD_EPIC, "out/initiative-shop/initiative-shop.md", PRD_SHOP]}
+    sources = ["out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md",
+               PRD_EPIC, "out/initiative-shop/initiative-shop.md", PRD_SHOP]
+    assert list(meta) == ["task", "container", "sources", "source_sha256"]
+    assert meta["task"] == "epic-order-payment"
+    assert meta["container"] == "out/initiative-shop/tickets/epic-order-payment"
+    assert meta["sources"] == sources
+    assert list(meta["source_sha256"]) == sources
+    for src in sources:
+        assert meta["source_sha256"][src] == hashlib.sha256((repo / src).read_bytes()).hexdigest()
     assert body.startswith("# Requirements: epic-order-payment\n")
     assert "- **INV-1**: Charge once: Each order shall be charged at most once.\n" in body
 
@@ -51,7 +58,7 @@ def test_intake_writes_requirements(shop, capsys):
     expected = target.read_text(encoding="utf-8")
     target.unlink()
     assert cli("intake") == 0, cli.err
-    assert cli.out.strip() == "9 requirements from 4 sources"
+    assert cli.out.strip() == "10 requirements from 4 sources"
     assert target.read_text(encoding="utf-8") == expected
     last = cli.journal[-1]
     assert (last["actor"], last["action"], last["step"]) == ("agent", "intake", 0)
@@ -82,7 +89,7 @@ def test_s0_source_changed(shop_copy, capsys):
         "## Rules, edge cases"))
     cli = _cli(shop_copy, capsys)
     r = check0(repo, cli.task_dir)
-    assert _codes(r) == ["S0-STALE"]
+    assert r.errors == (f"S0-STALE source changed: {PRD_EPIC}",)
     assert cli("intake") == 0, cli.err
     assert check0(repo, cli.task_dir).ok
     assert "E01-REQ-07" in documents.parse_requirements(cli.task_dir)
@@ -93,7 +100,25 @@ def test_s0_hand_edit(task):
     f = task_dir / "00-requirements.md"
     f.write_text(f.read_text(encoding="utf-8").replace("charged at most once", "charged at least once"),
                  encoding="utf-8")
-    assert _codes(check0(repo, task_dir)) == ["S0-STALE"]
+    r = check0(repo, task_dir)
+    assert _codes(r) == ["S0-STALE"]
+    assert "source changed" not in r.errors[0]
+
+
+def test_s0_source_edit_names_the_source(task):
+    repo, task_dir = task
+    f = repo / PRD_SHOP
+    f.write_text(f.read_text(encoding="utf-8") + "\nA trailing note outside every source section.\n",
+                 encoding="utf-8")
+    assert check0(repo, task_dir).errors == (f"S0-STALE source changed: {PRD_SHOP}",)
+
+
+def test_s0_broken_frontmatter_run_is_ignored(task):
+    repo, task_dir = task
+    run = task_dir.parent / "arch-epic-order-payment"
+    run.mkdir()
+    (run / "arch-epic-order-payment.md").write_text("---\ntemplate: [arch\n---\n## Invariants\n- INV-9: x.\n")
+    assert check0(repo, task_dir).ok
 
 
 def test_s0_extra_and_missing_id(task):

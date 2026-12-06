@@ -24,7 +24,9 @@ def test_parse_glossary(task):
                                    "CancelOrder": ["E01-REQ-04", "E01-REQ-05", "INV-2"]}
     assert g.lifecycle_entities == frozenset({"Order"})
     assert g.terms["Entities"] == {"Order": ["INV-1", "INV-2", "INV-3"]}
-    assert g.not_domain == {"E01-REQ-06": "telemetry for OKR-1, not domain behaviour."}
+    assert g.not_domain == {"E01-REQ-06": "telemetry for OKR-1, not domain behaviour.",
+                            "CAP-1": "a capability label; its behaviour is stated by E01-REQ-01 to E01-REQ-06."}
+    assert g.bad_lines == ()
 
 
 def test_s1_sections_wrong_order(task):
@@ -68,3 +70,11 @@ def test_s1_irreversible_not_command(task):
 def test_s1_not_domain_counts_as_link(task):
     _edit(task[1], "- E01-REQ-06: telemetry for OKR-1, not domain behaviour.\n", "")
     assert _errors(task) == ["S1-UNLINKED E01-REQ-06"]
+
+
+def test_s1_bad_line_unbolded_command(task):
+    _edit(task[1], "- **CancelOrder** (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order.",
+          "- CancelOrder (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order.")
+    errs = _errors(task)
+    assert errs[0] == "S1-BAD-LINE - CancelOrder (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order."
+    assert "S1-UNLINKED E01-REQ-04" in errs

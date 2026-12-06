@@ -15,6 +15,7 @@ def check1(repo: Path, task_dir: Path) -> CheckResult:
     errors: list[str] = []
     if g.sections_in_order != documents.GLOSSARY_SECTIONS:
         errors.append("S1-SECTIONS expected " + ", ".join(documents.GLOSSARY_SECTIONS))
+    errors.extend(f"S1-BAD-LINE {line}" for line in g.bad_lines)
     linked: set[str] = set(g.not_domain)
     for section, terms in g.terms.items():
         for term, refs in terms.items():

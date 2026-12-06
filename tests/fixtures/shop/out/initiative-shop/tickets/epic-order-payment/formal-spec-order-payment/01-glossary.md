@@ -29,3 +29,4 @@
 ## Not domain statements
 
 - E01-REQ-06: telemetry for OKR-1, not domain behaviour.
+- CAP-1: a capability label; its behaviour is stated by E01-REQ-01 to E01-REQ-06.

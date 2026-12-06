@@ -1,7 +1,7 @@
 import pytest
 
 from r2s import paths
-from r2s.bmad_ids import ID_RE, collect, declared_items, discover_sources
+from r2s.bmad_ids import ID_RE, body_of, collect, declared_items, discover_sources
 
 
 @pytest.mark.parametrize("tok,ok", [("INV-1", True), ("E01-REQ-03", True), ("REQ-12", True), ("CAP-2", True),
@@ -66,7 +66,9 @@ def test_same_id_same_text_is_one(shop):
     assert [d.id for d in items].count("INV-1") == 1 and conflicts == []
     assert next(d for d in items if d.id == "INV-1").path.endswith("epic-order-payment.md")
     assert [d.id for d in items] == ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03",
-                                     "E01-REQ-04", "E01-REQ-05", "E01-REQ-06", "INV-3"]
+                                     "E01-REQ-04", "E01-REQ-05", "E01-REQ-06", "CAP-1", "INV-3"]
+    cap = next(d for d in items if d.id == "CAP-1")
+    assert (cap.path, cap.text) == ("out/initiative-shop/initiative-shop.md", "Order payment | E01 | OKR-1")
     assert next(d for d in items if d.id == "INV-3").path == "out/initiative-shop/prd-shop/prd-shop.md"
 
 
@@ -78,3 +80,65 @@ def test_collect_conflict_leaves_id_out(shop):
     assert "INV-1" not in [d.id for d in items]
     assert conflicts == ["INV-1: out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md"
                          " | out/initiative-shop/prd-shop/prd-shop.md"]
+
+
+def test_declared_items_capabilities_and_constraints():
+    md = ("## Capabilities\n\n| ID | Capability | Owning Children | OKRs Moved |\n| --- | --- | --- | --- |\n"
+          "| CAP-1 | Order payment | E01 | OKR-1 |\n\n"
+          "## Capabilities Matrix\n\n| ID | Capability | Owning Epics | OKRs Moved |\n| --- | --- | --- | --- |\n"
+          "| CAP-2 | Refunds | E02 | OKR-1 |\n\n"
+          "## Constraints\n\n- C1: Prices are in euro.\n- **INV-4 — Audit:** The shop shall log.\n\n"
+          "## Requirements\n\n- C2: legacy constraint ids count only in Invariants and Constraints.\n"
+          "- REQ-01: The system shall a.\n")
+    assert declared_items(md) == [
+        ("CAP-1", "Order payment | E01 | OKR-1"),
+        ("CAP-2", "Refunds | E02 | OKR-1"),
+        ("C1", "Prices are in euro."),
+        ("INV-4", "Audit: The shop shall log."),
+        ("REQ-01", "The system shall a."),
+    ]
+
+
+def test_legacy_constraint_id_in_invariants():
+    assert [i for i, _ in declared_items("## Invariants\n- C3: x.\n")] == ["C3"]
+
+
+def test_body_of_follows_bmad_frontmatter_split():
+    assert body_of("---\ntemplate: [prd\n---\n## Invariants\n") == "## Invariants\n"  # YAML not parsed
+    assert body_of("---\ntemplate: prd\n## Invariants\n") == "---\ntemplate: prd\n## Invariants\n"
+    assert body_of("\ufeff---\na: 1\n---\nbody") == "body"
+    assert body_of("no frontmatter") == "no frontmatter"
+
+
+def test_run_with_broken_frontmatter_is_not_a_source(shop):
+    repo, c = shop
+    run = c / "prd-epic-broken"
+    run.mkdir()
+    (run / "prd-epic-broken.md").write_text("---\ntemplate: [prd-epic\n---\n## Invariants\n- INV-8: x.\n")
+    before = [paths.rel(repo, p) for p in discover_sources(repo, c)]
+    assert all("broken" not in p for p in before) and len(before) == 4
+    assert "INV-8" not in [d.id for d in collect(repo, c)[0]]
+
+
+def test_container_file_with_broken_frontmatter_still_declares(shop):
+    repo, c = shop
+    own = c / "epic-order-payment.md"
+    own.write_text(own.read_text().replace("risk: medium", "risk: [medium"))
+    items, conflicts = collect(repo, c)
+    assert conflicts == []
+    assert next(d for d in items if d.id == "INV-1").path.endswith("epic-order-payment.md")
+
+
+def test_first_occurrence_in_a_file_counts(shop):
+    repo, c = shop
+    own = c / "epic-order-payment.md"
+    own.write_text(own.read_text().replace(
+        "## Requirements\n", "## Capabilities\n\n| ID | Capability |\n| --- | --- |\n| CAP-1 | Other words |\n\n"
+                             "## Capabilities Matrix\n\n| ID | Capability |\n| --- | --- |\n| CAP-1 | Third words |\n\n"
+                             "## Requirements\n"))
+    items, conflicts = collect(repo, c)
+    # "Third words", the second CAP-1 of the same file, is ignored: no self-conflict line.
+    assert "CAP-1" not in [d.id for d in items]
+    epic = "out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md"
+    assert conflicts == [f"CAP-1: {epic} | out/initiative-shop/initiative-shop.md",
+                         f"CAP-1: {epic} | out/initiative-shop/prd-shop/prd-shop.md"]

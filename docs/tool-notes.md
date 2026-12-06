@@ -56,31 +56,59 @@ source file of the fixture changes (`test_committed_requirements_match_render` f
 
 ### What is copied from `tickets.py`
 
-`r2s/bmad_ids.py` copies, from `skills/method/bmod-method/scripts/tickets.py` at v7.2.0:
-`DECLARED_ID_RE` (lines 87-89, as `ID_RE`), `COMMENT_RE` (83), `FENCE_OPEN_RE` and
-`FENCE_CLOSE_RE` (84-85), `TABLE_SEP_RE` (95), and mirrors `section_lines`,
-`_strip_fenced_lines` and `_section_declared_items` line by line.
+`r2s/bmad_ids.py` copies these from `skills/method/bmod-method/scripts/tickets.py` at v7.2.0:
 
-### Differences from BMAD, by the plan's rules
+- `DECLARED_ID_RE` (lines 87-89), as `ID_RE`.
+- `COMMENT_RE` (83).
+- `FENCE_OPEN_RE` and `FENCE_CLOSE_RE` (84-85).
+- `LEGACY_CONSTRAINT_RE` (90).
+- `TABLE_SEP_RE` (95).
 
-- **Section set.** `tickets.py` reads requirement ids from `SPEC_SECTIONS = ("Requirements",
-  "Capabilities", "Capabilities Matrix")` (`declared_spec_items`) and invariants from
-  `Invariants` **and** `Constraints` (`_container_invariants`, line 2167, which also accepts
-  legacy `C<n>` ids there). req2spec reads only `SOURCE_SECTIONS = ("Requirements",
-  "Invariants")`, as the plan says. So `CAP-N` rows and `## Constraints` are not requirements
-  for req2spec. The shop fixture's epic file has neither section, so the trace comparison below
-  is not affected; the per-file comparison shows the difference on the initiative and PRD files
-  (`CAP-1`).
-- **Separator.** `tickets.py` `DECL_SEP_RE` (line 91) also accepts `--` and a `-` with no space
-  before it after the id. req2spec accepts only `:`, `(`, `—`, `–` or ` - `, as the plan says.
-  The fixture uses none of the extra forms.
-- **Clause text.** `tickets.py` keeps the cleaned line; req2spec keeps the line without list
-  marker, id and separator, with `**` and backticks removed, whitespace-normalized. A table row
-  gives the rest of its first cell and the other cells, joined by ` | `.
-- **Sections are read in document order** (BMAD concatenates them section by section). Both
-  read only the first section of a given name.
+It mirrors `section_lines`, `_strip_fenced_lines`, `_match_declared_id` (2088-2096) and
+`_section_declared_items` line by line. It also mirrors `body_of` (143-148) together with
+`frontmatter.py` `split` (lines 12, 15-24):
 
-### Cross-check (plan step 5)
+- The body is the text after the closing `---` fence; the YAML is not parsed.
+- With no frontmatter, or one that is never closed, the whole text is the body.
+- So a container file with broken YAML still declares its items, as in BMAD.
+
+Files are read as `utf-8-sig`, like tickets.py `read_text` (line 189). A run file whose
+frontmatter is not valid YAML has no `template`, so it is not a source.
+
+### Section set (customer decision, fix round 1)
+
+`SOURCE_SECTIONS = ("Requirements", "Capabilities", "Capabilities Matrix", "Invariants",
+"Constraints")`. That is tickets.py `SPEC_SECTIONS` (line 86, read by `declared_spec_items`)
+plus the two sections of `_container_invariants` (lines 2167-2170).
+
+Both places use the same function, `_section_declared_items`. The only difference is
+`allow_constraint=True` for Invariants and Constraints: there a legacy `C<n>` id
+(`LEGACY_CONSTRAINT_RE`) also counts. req2spec does the same (`CONSTRAINT_SECTIONS`). Tables in
+Capabilities sections use the general table-row rule: the first cell counts, header and
+separator rows are skipped.
+
+**Resolved:** the earlier divergence is gone. req2spec used to read only Requirements and
+Invariants, so BMAD counted `CAP-1` and req2spec did not. The shop fixture now yields `CAP-1`
+from the initiative's `## Capabilities`. The PRD's `## Capabilities Matrix` has the same text,
+so it is one item.
+
+### Remaining differences from BMAD (none changes which ids are found)
+
+- **Separator.** `tickets.py` `DECL_SEP_RE` (line 91) also accepts `--`, and a `-` with no space
+  before it, after the id. req2spec accepts only `:`, `(`, `—`, `–` or ` - `, as the plan says.
+  The fixture uses neither extra form.
+- **Clause text.** `tickets.py` keeps the cleaned line. req2spec keeps the line without the list
+  marker, id and separator, with `**` and backticks removed and whitespace normalized. A table
+  row gives the rest of its first cell and the other cells, joined by ` | `.
+- **Order.** req2spec lists items in document order; BMAD lists them section by section. Within
+  one file the first occurrence of an id counts (BMAD `_dedup`), so an id that appears twice in
+  one file is never a conflict with itself.
+- **Invariants + Constraints.** `_container_invariants` joins the lines of both sections and
+  makes one `_section_declared_items` pass; req2spec makes one pass per section. The results
+  differ in one case only: the last line of Invariants is a table row and the first line of
+  Constraints is a table separator. BMAD then treats that row as a header.
+
+### Cross-check (plan step 5, redone in fix round 1)
 
 Command:
 
@@ -94,30 +122,39 @@ Exit 0. Output (full):
 {"folder": "epic-order-payment", "container_type": "epic", "declared_ids": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "parked_ids": [], "uncovered_ids": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "dangling_covers": [], "dangling_invariants": [], "covers_drift": [], "declared_okrs": ["OKR-1"], "unmapped_okrs": ["OKR-1"], "okr_coverage": {"OKR-1": {"requirements": ["E01-REQ-06"], "stories": [], "claimed_by_stories": []}}, "declared_invariants": ["INV-1", "INV-2"], "missing_context": [], "plan_coverage": [], "clean": false, "refined": true}
 ```
 
-(`clean: false` only because the fixture has no stories; it is not about extraction.)
+`clean: false` only because the fixture has no stories; it has nothing to do with extraction.
 
-req2spec `collect(repo, container)` restricted to items whose `path` is the epic file, and
-`declared_items` of that file per section:
-
-```json
-{"collect_epic_file": ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "Requirements": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "Invariants": ["INV-1", "INV-2"]}
-```
-
-Result: identical. `declared_ids` = the epic file's `Requirements` items, `declared_invariants`
-= its `Invariants` items.
-
-Per-file comparison (supplementary, because `trace` reads only the container's own file and so
-never sees the prd-epic's table row, fenced example and `SHA-256` sub-bullet): BMAD's own
-functions (`section_lines` + `_section_declared_items`, `declared_spec_items`,
-`_container_invariants`, after `load_shared`) against `bmad_ids.declared_items` on each source:
+req2spec `collect(repo, container)`, items whose `path` is the epic file:
 
 ```json
-{"file": "out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md", "bmad_requirements_section": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_invariants_section": ["INV-1", "INV-2"], "bmad_declared_spec_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_container_invariants": ["INV-1", "INV-2"], "r2s_declared_items": ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "same_id_set": true}
-{"file": "out/initiative-shop/tickets/epic-order-payment/prd-epic-order-payment/prd-epic-order-payment.md", "bmad_requirements_section": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_invariants_section": [], "bmad_declared_spec_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_container_invariants": [], "r2s_declared_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "same_id_set": true}
-{"file": "out/initiative-shop/initiative-shop.md", "bmad_requirements_section": [], "bmad_invariants_section": ["INV-1", "INV-2"], "bmad_declared_spec_items": ["CAP-1"], "bmad_container_invariants": ["INV-1", "INV-2"], "r2s_declared_items": ["INV-1", "INV-2"], "same_id_set": true}
-{"file": "out/initiative-shop/prd-shop/prd-shop.md", "bmad_requirements_section": [], "bmad_invariants_section": ["INV-1", "INV-2", "INV-3"], "bmad_declared_spec_items": ["CAP-1"], "bmad_container_invariants": ["INV-1", "INV-2", "INV-3"], "r2s_declared_items": ["INV-1", "INV-2", "INV-3"], "same_id_set": true}
+{"collect_epic_file": ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "conflicts": []}
 ```
 
-Section by section the ids are the same in every file. The only difference is `CAP-1`
-(`Capabilities` / `Capabilities Matrix`), which BMAD counts as a declared id and the plan's
-`SOURCE_SECTIONS` leaves out (see "Section set" above).
+Result: identical to `declared_ids` + `declared_invariants`.
+
+The same comparison was run on all four sources and on a synthetic sample, against BMAD's own
+`declared_spec_items` and `_container_invariants` (after `load_shared`). The synthetic sample
+contains:
+
+- broken YAML frontmatter;
+- bold and backticked ids in table rows;
+- a Capabilities Matrix;
+- a `SHA-256` sub-bullet;
+- an id inside an HTML comment;
+- `C<n>` ids both inside and outside Constraints;
+- an id inside a fenced block;
+- numbered and `*` bullets.
+
+```json
+{"file": "out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md", "bmad_declared_spec_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_container_invariants": ["INV-1", "INV-2"], "r2s_declared_items": ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "identical_id_sets": true}
+{"file": "out/initiative-shop/tickets/epic-order-payment/prd-epic-order-payment/prd-epic-order-payment.md", "bmad_declared_spec_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "bmad_container_invariants": [], "r2s_declared_items": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "identical_id_sets": true}
+{"file": "out/initiative-shop/initiative-shop.md", "bmad_declared_spec_items": ["CAP-1"], "bmad_container_invariants": ["INV-1", "INV-2"], "r2s_declared_items": ["CAP-1", "INV-1", "INV-2"], "identical_id_sets": true}
+{"file": "out/initiative-shop/prd-shop/prd-shop.md", "bmad_declared_spec_items": ["CAP-1"], "bmad_container_invariants": ["INV-1", "INV-2", "INV-3"], "r2s_declared_items": ["INV-1", "INV-2", "INV-3", "CAP-1"], "identical_id_sets": true}
+{"file": "<synthetic sample>", "bmad_declared_spec_items": ["REQ-01", "REQ-02", "CAP-1", "CAP-2", "CAP-3"], "bmad_container_invariants": ["INV-1", "C1", "C2", "INV-2"], "r2s_declared_items": ["CAP-1", "CAP-2", "CAP-3", "INV-1", "C1", "C2", "INV-2", "REQ-01", "REQ-02"], "identical_id_sets": true}
+```
+
+Result: every file yields the same ids, `CAP-1` included. Only the order differs (see "Order").
+
+The frontmatter of 00-requirements.md also carries `source_sha256`, as design spec 16.3 asks. It
+maps each source path to the SHA-256 of that file's bytes, in discovery order, and comes right
+after `sources`.

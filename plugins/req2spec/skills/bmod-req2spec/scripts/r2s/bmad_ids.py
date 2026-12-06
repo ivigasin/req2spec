@@ -1,10 +1,9 @@
 """BMAD requirement ids and the source files that declare them (design spec 16.3, 16.4).
 
 Extraction follows BMAD v7.2.0 `skills/method/bmod-method/scripts/tickets.py`
-(`section_lines`, `_strip_fenced_lines`, `_section_declared_items`) with the section set of
-this plan, SOURCE_SECTIONS. BMAD itself reads requirement ids from "Requirements",
-"Capabilities", "Capabilities Matrix" and invariants from "Invariants", "Constraints";
-see docs/tool-notes.md.
+(`body_of`, `section_lines`, `_strip_fenced_lines`, `_section_declared_items`) over BMAD's full
+section set: SPEC_SECTIONS of `declared_spec_items` plus the sections of
+`_container_invariants`; see docs/tool-notes.md.
 """
 from __future__ import annotations
 
@@ -25,6 +24,12 @@ COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$")
 TABLE_SEP_RE = re.compile(r"^\|[\s:\-|]+\|?$")
+# Copied verbatim from the same file, tag v7.2.0, line 90 (LEGACY_CONSTRAINT_RE). tickets.py
+# accepts it only in the sections `_container_invariants` reads (line 2170,
+# `allow_constraint=True`), through `_match_declared_id` (lines 2088-2096).
+LEGACY_CONSTRAINT_RE = re.compile(r"^C[0-9]+[A-Za-z]?(?![0-9A-Za-z_-]|\.[0-9A-Za-z])")
+# Copied verbatim from BMAD skills/method/bmod-method/scripts/frontmatter.py, tag v7.2.0, line 12.
+_FM_FENCE_RE = re.compile(r"^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE)
 # Adapted from the same file, tag v7.2.0, line 91 (DECL_SEP_RE): this plan accepts only
 # `:`, `(`, `—`, `–` or ` - ` after the id; BMAD also accepts `--` and `-` without a leading space.
 DECL_SEP_RE = re.compile(r"^[`*]*(?:[ \t]*[:(—–]|[ \t]+-[ \t])")
@@ -32,7 +37,10 @@ DECL_SEP_RE = re.compile(r"^[`*]*(?:[ \t]*[:(—–]|[ \t]+-[ \t])")
 _SEP_STRIP_RE = re.compile(r"^[`*]*[ \t]*(?:[:—–]|-[ \t])?")
 
 SOURCE_TEMPLATES = ("prd", "prd-epic", "prd-program", "srs")
-SOURCE_SECTIONS = ("Requirements", "Invariants")
+# tickets.py SPEC_SECTIONS (line 86), then the sections of `_container_invariants` (line 2169).
+SOURCE_SECTIONS = ("Requirements", "Capabilities", "Capabilities Matrix", "Invariants", "Constraints")
+# Sections where tickets.py also accepts a legacy `C<n>` id.
+CONSTRAINT_SECTIONS = ("Invariants", "Constraints")
 
 
 @dataclass(frozen=True)
@@ -94,7 +102,19 @@ def _clause(rest: str) -> str:
     return normalize(rest.replace("**", "").replace("`", ""))
 
 
-def _items(lines: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
+def _match_id(token: str, allow_constraint: bool) -> str | None:
+    """Mirrors tickets.py `_match_declared_id`."""
+    m = ID_RE.match(token)
+    if m:
+        return m.group(0)
+    if allow_constraint:
+        cm = LEGACY_CONSTRAINT_RE.match(token)
+        if cm:
+            return cm.group(0)
+    return None
+
+
+def _items(lines: list[tuple[int, str]], allow_constraint: bool = False) -> list[tuple[int, str, str]]:
     """Mirrors tickets.py `_section_declared_items` (fence stripping is done by the caller)."""
     out: list[tuple[int, str, str]] = []
     for k, (i, raw_line) in enumerate(lines):
@@ -107,9 +127,8 @@ def _items(lines: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
             cells = [c.strip() for c in s.strip("|").split("|")]
             first_clean = re.sub(r"[`*]", "", cells[0]).strip() if cells else ""
             first_tok = first_clean.split()[0] if first_clean else ""
-            m = ID_RE.match(first_tok)
-            if m:
-                item_id = m.group(0)
+            item_id = _match_id(first_tok, allow_constraint)
+            if item_id:
                 head = _clause(first_clean[len(item_id):])
                 parts = ([head] if head else []) + cells[1:]
                 out.append((i, item_id, _clause(" | ".join(parts))))
@@ -119,14 +138,24 @@ def _items(lines: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
             continue
         cleaned = re.sub(r"^(?:[-*+]|\d+[.)])[ \t]+", "", s)
         no_wrap = re.sub(r"^[`*]+", "", cleaned)
-        m = ID_RE.match(no_wrap)
-        if m and DECL_SEP_RE.match(no_wrap[len(m.group(0)):]):
-            out.append((i, m.group(0), _clause(no_wrap[len(m.group(0)):])))
+        item_id = _match_id(no_wrap, allow_constraint)
+        if item_id and DECL_SEP_RE.match(no_wrap[len(item_id):]):
+            out.append((i, item_id, _clause(no_wrap[len(item_id):])))
     return out
 
 
 def body_of(text: str) -> str:
-    return fm.split(text.replace("\r\n", "\n"))[1]
+    """Mirrors tickets.py `body_of` (lines 143-148) over frontmatter.py `split` (lines 15-24): the
+    text after the closing `---` fence, with no YAML parsing; the whole text when there is no
+    frontmatter or it is not terminated."""
+    text = text.replace("\r\n", "\n").removeprefix("\ufeff")
+    opening = _FM_FENCE_RE.match(text)
+    if opening is None:
+        return text
+    closing = _FM_FENCE_RE.search(text, opening.end())
+    if closing is None:
+        return text
+    return text[closing.end():]
 
 
 def declared_items(markdown: str) -> list[tuple[str, str]]:
@@ -135,7 +164,7 @@ def declared_items(markdown: str) -> list[tuple[str, str]]:
     lines = _fence_filter(body.split("\n"))
     found: list[tuple[int, str, str]] = []
     for sec in SOURCE_SECTIONS:
-        found.extend(_items(_section_lines(lines, sec)))
+        found.extend(_items(_section_lines(lines, sec), allow_constraint=sec in CONSTRAINT_SECTIONS))
     return [(item_id, text) for _, item_id, text in sorted(found, key=lambda t: t[0])]
 
 
@@ -151,8 +180,17 @@ def _containers(repo: Path, container: Path) -> list[Path]:
     return out
 
 
+def _read(path: Path) -> str:
+    # utf-8-sig like tickets.py `read_text` (line 189).
+    return path.read_text(encoding="utf-8-sig")
+
+
 def _template(path: Path) -> str | None:
-    meta, _ = fm.split(path.read_text(encoding="utf-8"))
+    """Frontmatter `template`; None when the frontmatter is missing or not valid YAML."""
+    try:
+        meta, _ = fm.split(_read(path).replace("\r\n", "\n"))
+    except ValueError:
+        return None
     value = meta.get("template")
     return value if isinstance(value, str) else None
 
@@ -170,12 +208,18 @@ def discover_sources(repo: Path, container: Path) -> list[Path]:
 
 
 def collect(repo: Path, container: Path) -> tuple[list[Declared], list[str]]:
-    """One Declared per id from the nearest source; differing texts become conflict lines."""
+    """One Declared per id from the nearest source; differing texts become conflict lines.
+
+    Within one file the first occurrence of an id counts (tickets.py `_dedup`)."""
     first: dict[str, Declared] = {}
     conflicts: dict[str, list[str]] = {}
     for src in discover_sources(repo, container):
         where = paths.rel(repo, src)
-        for item_id, text in declared_items(src.read_text(encoding="utf-8")):
+        in_file: set[str] = set()
+        for item_id, text in declared_items(_read(src)):
+            if item_id in in_file:
+                continue
+            in_file.add(item_id)
             seen = first.get(item_id)
             if seen is None:
                 first[item_id] = Declared(item_id, text, where)
