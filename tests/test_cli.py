@@ -181,3 +181,35 @@ def test_status_lists_nine_steps(cli):
 def test_status_without_init_is_refused(project):
     repo, c = project
     assert main([*_args(repo, c), "status"]) == 1
+
+
+def _verified_step0(cli):
+    cli("start", "0")
+    cli.write("00-requirements.md", REQ)
+    assert cli("check", "0") == 0
+
+
+def test_start_refused_on_verified_step(cli, passing):
+    _verified_step0(cli)
+    before = cli.state
+    assert cli("start", "0") == 1
+    assert "step 0 is verified; use rollback 0" in cli.err
+    assert cli.state == before
+
+
+def test_start_refused_on_approved_step(cli, passing):
+    _verified_step0(cli)
+    st = cli.state
+    st.steps[0].status = Status.APPROVED
+    state.save_state(cli.task_dir, st)
+    assert cli("start", "0") == 1
+    assert "step 0 is approved; use rollback 0" in cli.err
+    assert cli.state.steps[0].status is Status.APPROVED
+
+
+def test_start_allowed_after_rollback_and_from_draft(cli, passing):
+    _verified_step0(cli)
+    assert cli("rollback", "0") == 0
+    assert cli.state.steps[0].status is Status.DRAFT
+    assert cli("start", "0") == 0
+    assert cli("start", "0") == 0

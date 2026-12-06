@@ -126,6 +126,10 @@ def _run_check(n: int, repo: Path, task_dir: Path):
 
 
 def _start(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
+    current = state.steps[n].status
+    if current in (st.Status.VERIFIED, st.Status.APPROVED):
+        _err(f"step {n} is {current.value}; use rollback {n}")
+        return 1
     ok, reason = st.can_start(state, n)
     if not ok:
         _err(reason)
