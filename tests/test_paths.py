@@ -46,3 +46,27 @@ def test_export_tool_env_from_config_then_default(project, monkeypatch):
         repo / "_bmad/req2spec/vendor/alloy.jar")
     # export_tool_env writes os.environ directly; undo so later tests see the dev defaults
     monkeypatch.setitem(os.environ, "REQ2SPEC_SOUFFLE", "souffle")
+
+
+def _souffle_cfg(repo, value):
+    (repo / "_bmad/custom").mkdir(exist_ok=True)
+    (repo / "_bmad/custom/config.toml").write_text(
+        f'[modules.req2spec]\nsouffle = "{value}"\n')
+
+
+def test_souffle_bare_name_is_exported_unchanged(project, monkeypatch):
+    repo, _ = project
+    monkeypatch.delenv("REQ2SPEC_SOUFFLE")
+    _souffle_cfg(repo, "souffle")
+    export_tool_env(repo)
+    assert os.environ["REQ2SPEC_SOUFFLE"] == "souffle"
+    monkeypatch.setitem(os.environ, "REQ2SPEC_SOUFFLE", "souffle")
+
+
+def test_souffle_relative_path_resolves_against_repo(project, monkeypatch):
+    repo, _ = project
+    monkeypatch.delenv("REQ2SPEC_SOUFFLE")
+    _souffle_cfg(repo, "tools/souffle")
+    export_tool_env(repo)
+    assert os.environ["REQ2SPEC_SOUFFLE"] == str(repo / "tools/souffle")
+    monkeypatch.setitem(os.environ, "REQ2SPEC_SOUFFLE", "souffle")

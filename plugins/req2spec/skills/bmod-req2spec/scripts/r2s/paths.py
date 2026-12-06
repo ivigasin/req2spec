@@ -72,10 +72,15 @@ def export_tool_env(repo: Path) -> None:
         p = _configured(repo, "modules.req2spec.alloy_jar") or vendor / "alloy.jar"
         os.environ["REQ2SPEC_ALLOY_JAR"] = str(p)
     if "REQ2SPEC_SOUFFLE" not in os.environ:
-        p = _configured(repo, "modules.req2spec.souffle")
-        if p is None:
-            p = vendor / "souffle" if (vendor / "souffle").exists() else Path("souffle")
-        os.environ["REQ2SPEC_SOUFFLE"] = str(p)
+        raw = _get(load_config(repo), "modules.req2spec.souffle")
+        if raw and not re.search(r"[/\\]", str(raw)):
+            value = str(raw)  # bare executable name: PATH lookup
+        else:
+            p = _configured(repo, "modules.req2spec.souffle")
+            if p is None:
+                p = vendor / "souffle" if (vendor / "souffle").exists() else Path("souffle")
+            value = str(p)
+        os.environ["REQ2SPEC_SOUFFLE"] = value
 
 
 def task_name(container: Path) -> str:
