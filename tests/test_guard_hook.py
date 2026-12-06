@@ -320,6 +320,80 @@ def test_fix1_known_false_positives(cmd, cwd):
     assert decide("Bash", cwd=cwd, command=cmd) == "deny"
 
 
+# --- fix round 2 -------------------------------------------------------------
+
+T = "req2spec/epic-pay/gate-1-abc"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"git fetch . refs/tags/x:refs/tags/{T}", f"git fetch origin +refs/tags/x:refs/tags/{T}",
+    f"git push . refs/tags/x:refs/tags/{T}", f"git push origin {T}", f"git push origin :refs/tags/{T}",
+    f"git branch {T}", f"git checkout -b {T}", f"git switch -c {T}", f"git symbolic-ref refs/heads/x refs/tags/{T}",
+    f"git -C . fetch . x:{T}", f"git worktree add -b {T} /tmp/w",
+])
+def test_fix2_gate_refs_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"git tag -n {T}", f"git tag -n5 {T}", f"git tag -v {T}", f"git tag --verify {T}", f"git tag -l -n {T}",
+    "git tag --contains HEAD", f"git show {T}", f"git verify-tag {T}", f"git log {T}", "git show-ref --tags",
+    f"git rev-parse refs/tags/{T}", f"git diff {T} HEAD",
+    "git add _bmad/req2spec/scripts", "git add plugins/req2spec/hooks/hooks.json",
+    "git commit -m x -- req2spec/notes.md", "git fetch origin", "git push origin main",
+])
+def test_fix2_gate_refs_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
+
+
+@pytest.fixture
+def settings(tmp_path):
+    f = tmp_path / ".claude" / "settings.json"
+    f.parent.mkdir()
+    f.write_text('{\n  "permissions": {\n    "allow": [],\n    "deny": ["Bash(rm -rf /)"]\n  },\n'
+                 '  "env": {\n    "FOO": "bar"\n  },\n  "enabledPlugins": {\n'
+                 '    "req2spec@req2spec": true\n  }\n}\n')
+    return str(f)
+
+
+@pytest.mark.parametrize("old,new,kw", [
+    ("true", "false", {"replace_all": True}),
+    ("true", "false", {}),                                  # too short to show the key
+    ("@req2spec\": true", "@req2spec\": false", {}),         # names req2spec
+    ("spec\": true\n  }", "spec\": false\n  }", {}),          # next to enabledPlugins
+    ("\"FOO\": \"bar\"\n  },", "\"FOO\": \"bar\"\n  }, \"x\": {", {}),  # one line before the block
+])
+def test_fix2_settings_edit_denied(settings, old, new, kw):
+    assert decide("Edit", file_path=settings, old_string=old, new_string=new, **kw) == "deny"
+
+
+def test_fix2_settings_multiedit_denied(settings):
+    assert decide("MultiEdit", file_path=settings, edits=[
+        {"old_string": '"allow": []', "new_string": '"allow": ["Bash(ls)"]'},
+        {"old_string": "true", "new_string": "false", "replace_all": True}]) == "deny"
+
+
+def test_fix2_settings_edit_far_from_plugins_allowed(settings):
+    assert decide("Edit", file_path=settings, old_string='"allow": []',
+                  new_string='"allow": ["Bash(npm test)"]') == "allow"
+    assert decide("MultiEdit", file_path=settings,
+                  edits=[{"old_string": '"allow": []', "new_string": '"allow": ["Bash(ls)"]'}]) == "allow"
+
+
+@pytest.mark.parametrize("tool", ["Write", "NotebookEdit"])
+def test_fix2_full_write_decided_by_tool_name(settings, tool):
+    # input shaped like an Edit must not turn a Write into an Edit
+    inp = {"old_string": '"allow": []', "new_string": "x", "content": "{}", "new_source": "{}"}
+    key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+    assert decide(tool, **{key: settings}, **inp) == "deny"
+
+
+def test_fix2_git_c_reason_wording():
+    p = _hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "git -c core.hooksPath=/h commit -m x"}}))
+    reason = json.loads(p.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason == "req2spec: git -c with a signing, alias, include, hook or req2spec key is not run by the agent"
+
+
 def test_settings_edit_unrelated_to_hooks_allowed():
     assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
                   new_string='"allow": ["Bash(npm test)"]') == "allow"

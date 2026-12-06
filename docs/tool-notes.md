@@ -507,10 +507,18 @@ Two more file rules:
 
 - **Self-protection.**
   - Anything under `.claude/plugins/` is denied.
-  - A Write (or NotebookEdit) of a Claude Code settings file is denied outright. Settings files are
-    `.claude/settings.json` and `.claude/settings.local.json`, in the project or in `~`.
-  - An Edit or MultiEdit of a settings file is denied when its old or new text mentions `hook`,
-    `req2spec` or `enabledPlugins`. Other edits, such as adding a permission rule, stay allowed.
+  - Settings files are `.claude/settings.json` and `.claude/settings.local.json`, in the project or
+    in `~`.
+  - Any tool other than Edit or MultiEdit on a settings file is denied outright. The decision is made
+    on `tool_name`, not on the shape of the input.
+  - An Edit or MultiEdit of a settings file is denied when:
+    - its old or new text mentions `hook`, `req2spec` or `enabledPlugins`; or
+    - it uses `replace_all`; or
+    - the file on disk mentions `hook`, `req2spec` or `enabledPlugins`, and either an `old_string`
+      has fewer than 10 non-space characters, or the line range one `old_string` covers, plus one line
+      on each side, mentions one of those words.
+  - So `"true"` → `"false"` cannot flip `req2spec@req2spec`. An edit far from those blocks, such as
+    adding a permission rule, stays allowed. If the file cannot be read, only the text rules apply.
 - **Scripts.** For a shell script, Makefile or justfile, the guard runs the new text through the Bash
   rules below.
 
@@ -545,9 +553,17 @@ subcommand.
   - a `git tag` that creates, forces or deletes a name containing `req2spec/`. With `tag.gpgSign=true`
     and the key in ssh-agent, `git tag -a req2spec/...` would be signed without any flag;
   - a `git tag` with any `$` in its arguments (built by the shell);
-  - a `git push` naming `req2spec/`.
+  - any other git command that names `req2spec/` as a ref, unless it is a read-only command (`log`,
+    `show`, `verify-tag`, `show-ref`, `for-each-ref`, `describe`, `rev-parse`, `rev-list`, `cat-file`,
+    `ls-remote`, `diff`, `status`, ...). "As a ref" means at the start of an argument, after a refspec
+    `:`, `+`, `^`, `=` or `~`, or after `refs/.../`. Arguments after `--` are paths and are ignored.
+    This covers `git fetch . x:refs/tags/req2spec/...`, `git push`, `git branch`, `checkout -b`,
+    `switch -c`, `symbolic-ref` and `worktree add -b`. Paths such as `git add _bmad/req2spec/scripts`
+    stay allowed.
 
-  `git tag`, `git tag -l` and `git tag -l 'req2spec/*'` stay allowed.
+  List and verify forms stay allowed: `git tag`, `git tag -l`, `git tag -l 'req2spec/*'`,
+  `git tag -n[N]`, `git tag -v` / `--verify`, `--contains`, `--points-at`, `--merged`, `--sort`,
+  `--format`.
 - **Git config**. A read is `--get*`, `-l`, `--list`, `get` or `list`, with no write action (`--add`,
   `--unset*`, `--replace-all`, `-e`, `set`, ...). A read of any key, `req2spec.trustedKey` included, is
   allowed. Denied:
@@ -594,7 +610,11 @@ that starts with `git status`, `git diff` or `git log`.
   - `grep approve` under a path that contains `req2spec`;
 - a quoted message that names something the guard looks for (`git`, `config`, ...) and also contains
   `-s` or `-S`, such as `git commit -m 'git tag -s is denied'`;
-- `git tag` or `git push` naming `req2spec/` when not listing, and any `git tag` with a `$`;
+- a non-read git command naming `req2spec/` as a ref (for example `git add req2spec/x` without
+  `--`), any `git tag` that names `req2spec/` but is not a list or verify form, and any `git tag` with
+  a `$`;
+- a settings edit close to `enabledPlugins` or `hooks`, or one with a short `old_string`, when the
+  file mentions them;
 - a Write of a whole Claude Code settings file; use Edit.
 
 ### Residual risk (for the README, task 15)
@@ -625,6 +645,9 @@ lines. It does not stop:
 - **Settings outside the default locations.** With `CLAUDE_CONFIG_DIR` set, installed plugins live
   outside `.claude/plugins/`, so the self-protection rule does not cover them. A user can always
   disable the plugin; that is their decision, not the agent's.
+- **Other repo-local hook mechanisms and raw git internals.** Writes to `.husky/`, `lefthook.yml` and
+  similar hook managers are indirection, like any script. So are writes to `.git/HEAD` and
+  `.git/objects/`, or `git mktag`, which make objects but no ref; refs under `.git/refs/` are denied.
 - **Tools outside the matcher.** The hook only sees `Bash`, `Edit`, `Write`, `MultiEdit` and
   `NotebookEdit`. MCP tools (a filesystem or git MCP server, for example) and any other tool are not
   guarded.

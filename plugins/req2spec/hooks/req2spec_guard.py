@@ -75,6 +75,13 @@ def _norm_path(raw: str, cwd: str | None) -> list[str]:
     return out
 
 
+def _norm_path_cased(raw: str, cwd: str | None) -> str:
+    p = os.path.expanduser(raw.replace("\\", "/"))
+    if not p.startswith("/"):
+        p = posixpath.join(cwd, p) if cwd and cwd.startswith("/") else "/" + p
+    return posixpath.normpath(p)
+
+
 def _path_reason(raw: str, cwd: str | None) -> str | None:
     for p in _norm_path(raw, cwd):
         for rx, why in PATH_RULES:
@@ -91,19 +98,63 @@ def _edit_texts(inp: dict) -> str:
     return " ".join(str(x) for x in parts if x is not None).lower()
 
 
-def decide_edit(inp: dict, cwd: str | None) -> str | None:
+SETTINGS_WORDS_RE = re.compile(r"hook|req2spec|enabledplugins")
+
+
+def _settings_edit_reason(raw: str, inp: dict, paths: list[str]) -> str | None:
+    """Edit/MultiEdit of a Claude Code settings file: only edits that clearly stay away from hooks and
+    enabled plugins. The file on disk is read to see what the edited text sits next to."""
+    edits = inp.get("edits") if isinstance(inp.get("edits"), list) else [inp]
+    edits = [e for e in edits if isinstance(e, dict)]
+    if not edits:
+        return f"{raw}: unreadable settings edit"
+    if SETTINGS_WORDS_RE.search(_edit_texts(inp)):
+        return f"{raw}: changing hooks or enabled plugins in Claude Code settings is for the user, not the agent"
+    if any(e.get("replace_all") for e in edits):
+        return f"{raw}: replace_all on Claude Code settings is not used by the agent"
+    current = None
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                current = fh.read()
+            break
+        except OSError:
+            continue
+    if current is None or not SETTINGS_WORDS_RE.search(current.lower()):
+        return None
+    lines = current.lower().split("\n")
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line) + 1)
+    text = current.lower()
+    for e in edits:
+        old = str(e.get("old_string") or "").lower()
+        if len(re.sub(r"\s", "", old)) < 10:
+            return f"{raw}: settings that mention hooks or plugins are edited only with an unambiguous old_string"
+        at = text.find(old)
+        while at >= 0:
+            first = max(0, next(i for i in range(len(starts)) if starts[i + 1] > at) - 1)
+            last = min(len(lines) - 1, next(i for i in range(len(starts)) if starts[i + 1] > at + len(old) - 1) + 1)
+            if SETTINGS_WORDS_RE.search("\n".join(lines[first:last + 1])):
+                return f"{raw}: that edit is next to hooks or enabled plugins in Claude Code settings; that is for the user"
+            at = text.find(old, at + 1)
+    return None
+
+
+def decide_edit(tool: str, inp: dict, cwd: str | None) -> str | None:
     raw = inp.get("file_path", inp.get("notebook_path"))
     if not isinstance(raw, str) or not raw.strip():
         return "file tool call without a file path"
     why = _path_reason(raw, cwd)
     if why:
         return why
-    if any(SETTINGS_RE.search(p) for p in _norm_path(raw, cwd)):
-        if "edits" not in inp and "old_string" not in inp:
+    norm = _norm_path(raw, cwd)
+    if any(SETTINGS_RE.search(p) for p in norm):
+        if tool not in ("Edit", "MultiEdit"):
             return f"{raw}: Claude Code settings are not rewritten whole by the agent"
-        text = _edit_texts(inp)
-        if "hook" in text or "req2spec" in text or "enabledplugins" in text:
-            return f"{raw}: changing hooks or enabled plugins in Claude Code settings is for the user, not the agent"
+        why = _settings_edit_reason(raw, inp, [_norm_path_cased(raw, cwd)])
+        if why:
+            return why
     if SCRIPT_RE.search(raw.lower()):
         new = [inp.get("content"), inp.get("new_string")]
         new += [e.get("new_string") for e in inp.get("edits") or [] if isinstance(e, dict)]
@@ -140,6 +191,14 @@ CONFIG_READ = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--
                "--get-color", "--get-colorbool"}
 CONFIG_WRITE = {"--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section",
                 "-e", "--edit", "set", "unset", "rename-section", "remove-section", "edit"}
+TAG_LIST_LONG = ("--list", "--verify", "--contains", "--no-contains", "--points-at", "--merged",
+                 "--no-merged", "--sort", "--format", "--column")
+# read-only git commands may name a gate tag; any other git command naming req2spec/ as a ref is denied
+GIT_READ_ONLY = {"log", "show", "verify-tag", "show-ref", "for-each-ref", "describe", "rev-parse",
+                 "rev-list", "cat-file", "ls-remote", "diff", "status", "name-rev", "shortlog", "ls-tree",
+                 "grep", "blame", "merge-base", "cherry"}
+# req2spec/ at the start of an argument, after a refspec ':' '+' '^' '=', or after refs/(tags|heads|...)/
+GATE_REF_RE = re.compile(r"(^|[:+^=~])req2spec/|refs/(\S+/)?req2spec/")
 TAG_MODE_LONG = ("--delete", "--force", "--annotate", "--message", "--file", "--sign", "--local-user",
                  "--create-reflog", "--edit", "--no-sign")
 # a quoted commit/tag message right after -m/-am/-sm/-F/--message is text, not flags; it is kept when it
@@ -196,7 +255,7 @@ def _git_reasons(tokens: list[str]) -> str | None:
                 cfg.append(t.split("=", 1)[-1] if t.startswith("--") else t[2:])
             i += 1
         if any(SENSITIVE_KEY_RE.search(c.lower()) for c in cfg):
-            return "git -c with a signing, alias or req2spec key is not run by the agent"
+            return "git -c with a signing, alias, include, hook or req2spec key is not run by the agent"
         if i >= len(tokens):
             continue
         sub, args = tokens[i].lower(), tokens[i + 1:]
@@ -206,13 +265,16 @@ def _git_reasons(tokens: list[str]) -> str | None:
                 return "signing a tag is the architect's approval; the agent never signs"
             if any("$" in a for a in args):
                 return "git tag arguments are not built by the shell"
-            listing = any(a in ("-l", "--list") or _long_prefix(a, "--list", 4) for a in args)
+            listing = any(a in ("-l", "--list", "-v", "--verify") or re.fullmatch(r"-n\d*", a)
+                          or any(_long_prefix(a, o, 4) for o in TAG_LIST_LONG) for a in args)
             changing = any(a.startswith("--") and any(_long_prefix(a, o, 4) for o in TAG_MODE_LONG)
                            or re.fullmatch(r"-[A-Za-z]*[dfamFsue][A-Za-z]*", a) for a in args)
             if (changing or not listing) and any("req2spec/" in a for a in low):
                 return "gate tags (req2spec/...) are created only by the architect"
-        if sub == "push" and any("req2spec/" in a for a in low):
-            return "gate tags (req2spec/...) are pushed or deleted only by the architect"
+        elif sub not in GIT_READ_ONLY:
+            refs = low[:low.index("--")] if "--" in low else low
+            if any(GATE_REF_RE.search(a) for a in refs):
+                return "gate tags and other req2spec/ refs are created, moved or deleted only by the architect"
         if sub in ("commit", "merge", "rebase", "cherry-pick", "revert", "am", "pull"):
             for a in args:
                 if _long_prefix(a, "--gpg-sign", 4) or (a.startswith("-") and not a.startswith("--") and "S" in a):
@@ -324,7 +386,7 @@ def decide(data) -> str | None:
             return "Bash call without a command"
         return decide_bash(cmd, cwd)
     if tool in EDIT_TOOLS:
-        return decide_edit(inp, cwd)
+        return decide_edit(tool, inp, cwd)
     return None
 
 
