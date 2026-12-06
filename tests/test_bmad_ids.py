@@ -68,7 +68,7 @@ def test_same_id_same_text_is_one(shop):
     assert [d.id for d in items] == ["INV-1", "INV-2", "E01-REQ-01", "E01-REQ-02", "E01-REQ-03",
                                      "E01-REQ-04", "E01-REQ-05", "E01-REQ-06", "CAP-1", "INV-3"]
     cap = next(d for d in items if d.id == "CAP-1")
-    assert (cap.path, cap.text) == ("out/initiative-shop/initiative-shop.md", "Order payment | E01 | OKR-1")
+    assert (cap.path, cap.text) == ("out/initiative-shop/initiative-shop.md", "Order payment")
     assert next(d for d in items if d.id == "INV-3").path == "out/initiative-shop/prd-shop/prd-shop.md"
 
 
@@ -91,8 +91,8 @@ def test_declared_items_capabilities_and_constraints():
           "## Requirements\n\n- C2: legacy constraint ids count only in Invariants and Constraints.\n"
           "- REQ-01: The system shall a.\n")
     assert declared_items(md) == [
-        ("CAP-1", "Order payment | E01 | OKR-1"),
-        ("CAP-2", "Refunds | E02 | OKR-1"),
+        ("CAP-1", "Order payment"),
+        ("CAP-2", "Refunds"),
         ("C1", "Prices are in euro."),
         ("INV-4", "Audit: The shop shall log."),
         ("REQ-01", "The system shall a."),
@@ -129,16 +129,47 @@ def test_container_file_with_broken_frontmatter_still_declares(shop):
     assert next(d for d in items if d.id == "INV-1").path.endswith("epic-order-payment.md")
 
 
-def test_first_occurrence_in_a_file_counts(shop):
+EPIC = "out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md"
+
+
+def test_capability_rows_nearest_wins_without_conflict(shop):
+    """Initiative and PRD capability rows differ in every cell but the id (as the BMAD templates'
+    columns do); the epic's own row is the nearest wording."""
+    repo, c = shop
+    ini = repo / "out/initiative-shop/initiative-shop.md"
+    ini.write_text(ini.read_text().replace("| CAP-1 | Order payment | E01 | OKR-1 |",
+                                           "| CAP-1 | Paying for orders | E01 (epic-order-payment) | OKR-1, OKR-2 |"))
+    prd = repo / "out/initiative-shop/prd-shop/prd-shop.md"
+    prd.write_text(prd.read_text().replace("| CAP-1 | Order payment | E01 | OKR-1 |",
+                                           "| **CAP-1** | Checkout payment | E01, E02 | none |"))
+    own = c / "epic-order-payment.md"
+    own.write_text(own.read_text().replace(
+        "## Requirements\n", "## Capabilities\n\n| ID | Capability | Owning Stories |\n| --- | --- | --- |\n"
+                             "| CAP-1 | Order payment for one order | S1 |\n\n"
+                             "## Capabilities Matrix\n\n| ID | Capability |\n| --- | --- |\n"
+                             "| CAP-1 | Third wording in the same file |\n\n## Requirements\n"))
+    items, conflicts = collect(repo, c)
+    assert conflicts == []
+    cap = next(d for d in items if d.id == "CAP-1")
+    assert (cap.path, cap.text) == (EPIC, "Order payment for one order")
+
+
+def test_same_file_strict_sections_conflict(shop):
     repo, c = shop
     own = c / "epic-order-payment.md"
     own.write_text(own.read_text().replace(
-        "## Requirements\n", "## Capabilities\n\n| ID | Capability |\n| --- | --- |\n| CAP-1 | Other words |\n\n"
-                             "## Capabilities Matrix\n\n| ID | Capability |\n| --- | --- |\n| CAP-1 | Third words |\n\n"
+        "## Requirements\n", "## Constraints\n\n- **INV-1 — Charge once:** Each order shall be charged once.\n\n"
                              "## Requirements\n"))
     items, conflicts = collect(repo, c)
-    # "Third words", the second CAP-1 of the same file, is ignored: no self-conflict line.
-    assert "CAP-1" not in [d.id for d in items]
-    epic = "out/initiative-shop/tickets/epic-order-payment/epic-order-payment.md"
-    assert conflicts == [f"CAP-1: {epic} | out/initiative-shop/initiative-shop.md",
-                         f"CAP-1: {epic} | out/initiative-shop/prd-shop/prd-shop.md"]
+    assert "INV-1" not in [d.id for d in items]
+    assert conflicts == [f"INV-1: {EPIC} | {EPIC}"]
+
+
+def test_same_file_identical_text_is_one(shop):
+    repo, c = shop
+    own = c / "epic-order-payment.md"
+    own.write_text(own.read_text().replace(
+        "## Requirements\n", "## Constraints\n\n- **INV-1 — Charge once:** Each order shall be charged at most once.\n\n"
+                             "## Requirements\n"))
+    items, conflicts = collect(repo, c)
+    assert conflicts == [] and [d.id for d in items].count("INV-1") == 1

@@ -22,5 +22,5 @@ source_sha256:
 - **E01-REQ-04**: Cancel: WHEN a customer cancels an open order, the order service shall mark the order cancelled.
 - **E01-REQ-05**: Refund: WHEN a customer cancels a paid order, the payment service shall refund the order total.
 - **E01-REQ-06**: (OKR-1) — Charge telemetry: WHEN a charge finishes, the telemetry service shall record the charge duration.
-- **CAP-1**: Order payment | E01 | OKR-1
+- **CAP-1**: Order payment
 - **INV-3**: Audit trail: The order service shall record every order state change.

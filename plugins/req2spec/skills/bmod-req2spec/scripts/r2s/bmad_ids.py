@@ -41,6 +41,11 @@ SOURCE_TEMPLATES = ("prd", "prd-epic", "prd-program", "srs")
 SOURCE_SECTIONS = ("Requirements", "Capabilities", "Capabilities Matrix", "Invariants", "Constraints")
 # Sections where tickets.py also accepts a legacy `C<n>` id.
 CONSTRAINT_SECTIONS = ("Invariants", "Constraints")
+# Capability sections: a table row's clause text is its second cell (the capability) only, and
+# the same id with other text further up the tree is not a conflict (the nearest source wins).
+# Their other columns differ by template (initiative-template.md lines 39-41 vs
+# template-prd.md line 54), so whole-row text would conflict on every real tree.
+CAPABILITY_SECTIONS = ("Capabilities", "Capabilities Matrix")
 
 
 @dataclass(frozen=True)
@@ -114,7 +119,8 @@ def _match_id(token: str, allow_constraint: bool) -> str | None:
     return None
 
 
-def _items(lines: list[tuple[int, str]], allow_constraint: bool = False) -> list[tuple[int, str, str]]:
+def _items(lines: list[tuple[int, str]], allow_constraint: bool = False,
+           capability: bool = False) -> list[tuple[int, str, str]]:
     """Mirrors tickets.py `_section_declared_items` (fence stripping is done by the caller)."""
     out: list[tuple[int, str, str]] = []
     for k, (i, raw_line) in enumerate(lines):
@@ -130,8 +136,11 @@ def _items(lines: list[tuple[int, str]], allow_constraint: bool = False) -> list
             item_id = _match_id(first_tok, allow_constraint)
             if item_id:
                 head = _clause(first_clean[len(item_id):])
-                parts = ([head] if head else []) + cells[1:]
-                out.append((i, item_id, _clause(" | ".join(parts))))
+                if capability and len(cells) > 1:
+                    text = normalize(cells[1].replace("**", "").replace("`", ""))
+                else:
+                    text = _clause(" | ".join(([head] if head else []) + cells[1:]))
+                out.append((i, item_id, text))
             continue
         # Indented continuations and sub-bullets declare nothing (so SHA-256 is never an id).
         if raw_line.startswith("\t") or (len(raw_line) - len(raw_line.lstrip(" "))) >= 2:
@@ -158,14 +167,21 @@ def body_of(text: str) -> str:
     return text[closing.end():]
 
 
-def declared_items(markdown: str) -> list[tuple[str, str]]:
-    """(id, clause text) declared in SOURCE_SECTIONS, in document order."""
+def _declared(markdown: str) -> list[tuple[str, str, str]]:
+    """(id, clause text, section) declared in SOURCE_SECTIONS, in document order."""
     body = COMMENT_RE.sub("", body_of(markdown))
     lines = _fence_filter(body.split("\n"))
-    found: list[tuple[int, str, str]] = []
+    found: list[tuple[int, str, str, str]] = []
     for sec in SOURCE_SECTIONS:
-        found.extend(_items(_section_lines(lines, sec), allow_constraint=sec in CONSTRAINT_SECTIONS))
-    return [(item_id, text) for _, item_id, text in sorted(found, key=lambda t: t[0])]
+        items = _items(_section_lines(lines, sec), allow_constraint=sec in CONSTRAINT_SECTIONS,
+                       capability=sec in CAPABILITY_SECTIONS)
+        found.extend((i, item_id, text, sec) for i, item_id, text in items)
+    return [(item_id, text, sec) for _, item_id, text, sec in sorted(found, key=lambda t: t[0])]
+
+
+def declared_items(markdown: str) -> list[tuple[str, str]]:
+    """(id, clause text) declared in SOURCE_SECTIONS, in document order."""
+    return [(item_id, text) for item_id, text, _ in _declared(markdown)]
 
 
 def _containers(repo: Path, container: Path) -> list[Path]:
@@ -208,24 +224,26 @@ def discover_sources(repo: Path, container: Path) -> list[Path]:
 
 
 def collect(repo: Path, container: Path) -> tuple[list[Declared], list[str]]:
-    """One Declared per id from the nearest source; differing texts become conflict lines.
+    """One Declared per id, from its first occurrence (nearest source, then document order).
 
-    Within one file the first occurrence of an id counts (tickets.py `_dedup`)."""
-    first: dict[str, Declared] = {}
+    Identical text is one item. A later occurrence with other text is a conflict line
+    `{id}: {first path} | {path}` (the same path twice within one file) when both occurrences
+    are in Requirements, Invariants or Constraints; when either is in a capability section the
+    first occurrence wins silently."""
+    first: dict[str, tuple[Declared, bool]] = {}
     conflicts: dict[str, list[str]] = {}
     for src in discover_sources(repo, container):
         where = paths.rel(repo, src)
-        in_file: set[str] = set()
-        for item_id, text in declared_items(_read(src)):
-            if item_id in in_file:
+        for item_id, text, sec in _declared(_read(src)):
+            loose = sec in CAPABILITY_SECTIONS
+            prior = first.get(item_id)
+            if prior is None:
+                first[item_id] = (Declared(item_id, text, where), loose)
                 continue
-            in_file.add(item_id)
-            seen = first.get(item_id)
-            if seen is None:
-                first[item_id] = Declared(item_id, text, where)
-            elif seen.text != text:
+            seen, seen_loose = prior
+            if seen.text != text and not (loose or seen_loose):
                 line = f"{item_id}: {seen.path} | {where}"
                 if line not in conflicts.setdefault(item_id, []):
                     conflicts[item_id].append(line)
-    items = [d for i, d in first.items() if i not in conflicts]
+    items = [d for i, (d, _) in first.items() if i not in conflicts]
     return items, [line for lines in conflicts.values() for line in lines]

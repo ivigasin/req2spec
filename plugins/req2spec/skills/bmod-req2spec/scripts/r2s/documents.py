@@ -27,6 +27,7 @@ _TERM_RE = re.compile(
 _NOT_DOMAIN_RE = re.compile(r"^- (?P<id>[^\s:]+)[ \t]*:[ \t]*(?P<reason>.*)$")
 _KEY_RE = re.compile(r"^- (?P<key>[A-Za-z_-]+)[ \t]*:[ \t]*(?P<value>.*)$")
 _ANSWER_RE = re.compile(r"^- \*\*(?P<id>A-[0-9]{3})\*\*[ \t]*(?:\[(?P<tag>[^\]]*)\])?[ \t]*:?[ \t]*(?P<rest>.*)$")
+_LIST_ITEM_RE = re.compile(r"^[-*+][ \t]")  # any list item; only `- ` forms parse
 _QA_RE = re.compile(r"^Q:[ \t]*(?P<q>.*?)[ \t]*[—–][ \t]*A:[ \t]*(?P<a>.*)$")
 
 
@@ -36,7 +37,7 @@ class Glossary:
     lifecycle_entities: frozenset[str]
     not_domain: dict[str, str]               # requirement id -> reason
     sections_in_order: tuple[str, ...]
-    bad_lines: tuple[str, ...] = ()          # `- ` lines in term sections that are not term lines
+    bad_lines: tuple[str, ...] = ()          # list-item lines in term sections that are not term lines
 
 
 @dataclass(frozen=True)
@@ -106,7 +107,7 @@ def parse_glossary(task_dir: Path) -> Glossary:
             if name in TERM_SECTIONS:
                 m = _TERM_RE.match(line)
                 if not m:
-                    if line.startswith("- "):
+                    if _LIST_ITEM_RE.match(line):
                         bad.append(line.strip())
                     continue
                 term = m.group("term").strip()
@@ -130,8 +131,8 @@ def parse_assumptions(task_dir: Path) -> tuple[dict[str, dict[str, str]], dict[s
 
 
 def assumption_bad_lines(task_dir: Path) -> list[str]:
-    """`- ` lines in 02-assumptions.md that are neither a `- key: value` line of a command section
-    nor a `- **A-NNN**` line under `## Answers`."""
+    """List-item lines (`-`, `*`, `+`) in 02-assumptions.md that are neither a `- key: value` line
+    of a command section nor a `- **A-NNN**` line under `## Answers`."""
     return _parse_assumptions(task_dir)[2]
 
 
@@ -145,7 +146,7 @@ def _parse_assumptions(task_dir: Path):
             for line in lines:
                 m = _ANSWER_RE.match(line)
                 if not m:
-                    if line.startswith("- "):
+                    if _LIST_ITEM_RE.match(line):
                         bad.append(line.strip())
                     continue
                 qa = _QA_RE.match(m.group("rest").strip())
@@ -158,6 +159,6 @@ def _parse_assumptions(task_dir: Path):
             m = _KEY_RE.match(line)
             if m:
                 keys.setdefault(m.group("key"), normalize(m.group("value")))
-            elif line.startswith("- "):
+            elif _LIST_ITEM_RE.match(line):
                 bad.append(line.strip())
     return commands, answers, bad

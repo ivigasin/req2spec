@@ -107,3 +107,11 @@ def test_s2_bad_line_in_answers(task):
     errs = _errors(task)
     assert errs[0].startswith("S2-BAD-LINE - A-010 [CancelOrder/permission]:")
     assert "S2-UNDEFINED A-010" in errs
+
+
+def test_s2_bad_line_star_and_plus_markers(task):
+    _edit(task[1], "- repeat: A-008", "* repeat: A-008")
+    _edit(task[1], "- **A-010** [CancelOrder/permission]:", "+ **A-010** [CancelOrder/permission]:")
+    errs = _errors(task)
+    assert errs[0] == "S2-BAD-LINE * repeat: A-008"
+    assert errs[1].startswith("S2-BAD-LINE + **A-010** [CancelOrder/permission]:")

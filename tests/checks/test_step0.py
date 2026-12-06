@@ -187,3 +187,21 @@ def test_intake_refuses_verified_step(shop, capsys):
 
 def test_normalize():
     assert documents.normalize("  a  b\n\tc  ") == "a b c"
+
+
+def test_intake_capability_rows_differ_everywhere_but_id(shop_copy, capsys):
+    repo, container = shop_copy
+    ini = repo / "out/initiative-shop/initiative-shop.md"
+    ini.write_text(ini.read_text().replace("| CAP-1 | Order payment | E01 | OKR-1 |",
+                                           "| CAP-1 | Paying for orders | E01 (epic-order-payment) | OKR-1, OKR-2 |"))
+    prd = repo / PRD_SHOP
+    prd.write_text(prd.read_text().replace("| CAP-1 | Order payment | E01 | OKR-1 |",
+                                           "| CAP-1 | Checkout payment | E01, E02 | none |"))
+    own = container / "epic-order-payment.md"
+    own.write_text(own.read_text().replace(
+        "## Requirements\n", "## Capabilities\n\n| ID | Capability | Owning Stories |\n| --- | --- | --- |\n"
+                             "| CAP-1 | Order payment for one order | S1 |\n\n## Requirements\n"))
+    cli = _cli(shop_copy, capsys)
+    assert cli("intake") == 0, cli.err
+    assert documents.parse_requirements(cli.task_dir)["CAP-1"] == "Order payment for one order"
+    assert check0(repo, cli.task_dir).ok

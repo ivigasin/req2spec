@@ -78,3 +78,15 @@ def test_s1_bad_line_unbolded_command(task):
     errs = _errors(task)
     assert errs[0] == "S1-BAD-LINE - CancelOrder (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order."
     assert "S1-UNLINKED E01-REQ-04" in errs
+
+
+def test_s1_bad_line_star_marker(task):
+    _edit(task[1], "- **CancelOrder** (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order.",
+          "* **CancelOrder** (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order.")
+    errs = _errors(task)
+    assert errs[0] == "S1-BAD-LINE * **CancelOrder** (E01-REQ-04, E01-REQ-05, INV-2): a customer cancels an order."
+
+
+def test_s1_bad_line_plus_marker(task):
+    _edit(task[1], "- **Customer** (E01-REQ-01):", "+ **Customer** (E01-REQ-01):")
+    assert _errors(task)[0].startswith("S1-BAD-LINE + **Customer**")

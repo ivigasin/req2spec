@@ -99,16 +99,38 @@ so it is one item.
   The fixture uses neither extra form.
 - **Clause text.** `tickets.py` keeps the cleaned line. req2spec keeps the line without the list
   marker, id and separator, with `**` and backticks removed and whitespace normalized. A table
-  row gives the rest of its first cell and the other cells, joined by ` | `.
-- **Order.** req2spec lists items in document order; BMAD lists them section by section. Within
-  one file the first occurrence of an id counts (BMAD `_dedup`), so an id that appears twice in
-  one file is never a conflict with itself.
+  row gives the rest of its first cell and the other cells, joined by ` | `. Rows in
+  `Capabilities` and `Capabilities Matrix` are the exception: see "Capability rows" below.
+- **Order.** req2spec lists items in document order; BMAD lists them section by section.
 - **Invariants + Constraints.** `_container_invariants` joins the lines of both sections and
   makes one `_section_declared_items` pass; req2spec makes one pass per section. The results
   differ in one case only: the last line of Invariants is a table row and the first line of
   Constraints is a table separator. BMAD then treats that row as a header.
 
-### Cross-check (plan step 5, redone in fix round 1)
+### Capability rows and conflicts (controller decision, fix round 2)
+
+BMAD never compares clause texts, so none of the rules below changes which ids are found.
+
+- **Why.** The capability columns differ by template. The initiative's `## Capabilities` has
+  `| ID | Capability / Workstream | Owning Children | OKRs Moved |`
+  (`skills/method/bmad-agent-po/assets/initiative-template.md`, lines 39-41). The PRD's
+  `## Capabilities Matrix` has `| ID | Capability | Owning Epics | OKRs Moved |`
+  (`skills/method/bmod-method/doc-templates/template-prd.md`, line 54). With whole-row text, the
+  same `CAP-N` gets different text in every real tree, and intake refused with `S0-CONFLICT`.
+- **Text.** A table row in `Capabilities` or `Capabilities Matrix` gives only its second cell
+  (the capability), with `**` and backticks removed and whitespace normalized. A list item in
+  those sections keeps the general rule.
+- **Nearest wins.** The first occurrence of an id wins: nearest source first, then document
+  order within a file. When either occurrence comes from a capability section, a later
+  occurrence with other text is silently ignored. Test:
+  `test_capability_rows_nearest_wins_without_conflict` (rows that differ in every cell but the
+  id) and `test_intake_capability_rows_differ_everywhere_but_id`.
+- **Strict sections.** In `Requirements`, `Invariants` and `Constraints` a later occurrence
+  with other text is `S0-CONFLICT {id}: {first path} | {path}`. This holds inside one file too,
+  where the same path appears twice (for example `INV-1` under both Invariants and Constraints
+  with different words). Identical text is always one item.
+
+### Cross-check (plan step 5, redone in fix rounds 1 and 2)
 
 Command:
 
@@ -154,6 +176,10 @@ contains:
 ```
 
 Result: every file yields the same ids, `CAP-1` included. Only the order differs (see "Order").
+
+Fix round 2 (capability text and conflict rule) did not change these outputs. The trace output,
+the epic-file `collect` (`conflicts: []`) and all five per-file comparisons
+(`identical_id_sets: true`) were re-run and are the same as above.
 
 The frontmatter of 00-requirements.md also carries `source_sha256`, as design spec 16.3 asks. It
 maps each source path to the SHA-256 of that file's bytes, in discovery order, and comes right
