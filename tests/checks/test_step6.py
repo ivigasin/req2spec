@@ -28,7 +28,10 @@ def test_step6_valid_writes_log(task_repo):
     assert "| Property | Tool | Command | Scope | Result |" in log
     assert "| INV-1 | Alloy |" in log and "for 4 but 10 steps" in log and "no counterexample" in log
     assert "| INV-1 | Alloy | check INV_1 (model/order.als) | for 4 but 10 steps | no counterexample |" in log
-    assert "| INV-1 | Alloy | check INV_1 (model/negative/INV_1.als) | for 4 but 10 steps | counterexample |" in log
+    assert "| INV-1 | Alloy | negative: check INV_1 (model/negative/INV_1.als) | for 4 but 10 steps | counterexample |" in log
+    assert "negative/INV_1.als) | for 4 but 10 steps | no counterexample" not in log
+    assert "check E01_REQ_01 (model/negative/INV_1.als)" not in log
+    assert "witness_INV_1 (model/negative" not in log
     assert "| INV-1 | Alloy | run witness_INV_1 (model/order.als) | for 4 but 10 steps | satisfiable |" in log
     assert "| INV-2 | Z3 | scenario | — | satisfiable |" in log
     assert "{" not in log
@@ -57,7 +60,7 @@ def test_s6_vacuous(task_repo):
     text = f.read_text()
     old = "run witness_INV_1 { eventually some o: Order | o.state = Paid }"
     assert old in text
-    f.write_text(text.replace(old, "run witness_INV_1 { some o: Order | o.state = Paid and o.state = Created }"))
+    f.write_text(text.replace(old, "run witness_INV_1 { some o: Order | o.state = Paid and o.state = Open }"))
     assert _errors(task_repo) == ["S6-VACUOUS INV-1"]
 
 
@@ -93,3 +96,31 @@ def test_check6_tool_error_propagates(task_repo, monkeypatch):
     with pytest.raises(ToolError):
         check6(*task_repo[:2])
     assert not (task_repo[1] / "06-verification.md").exists()
+
+
+def test_s6_negative_without_own_check(task_repo):
+    _, task_dir, _ = task_repo
+    f = task_dir / "model" / "negative" / "INV_1.als"
+    f.write_text(f.read_text().replace("check INV_1 for 4 but 10 steps\n", ""))
+    assert _errors(task_repo) == ["S6-NEGATIVE-PASSES INV-1 (no check INV_1)"]
+
+
+def test_s6_guard_second_event_that_charges_a_paid_order(task_repo):
+    """A new event `retry` charges a Paid order: E01-REQ-01 must find it."""
+    _, task_dir, _ = task_repo
+    f = task_dir / "model" / "order.als"
+    text = f.read_text()
+    assert "or cancel[o])" in text
+    text = text.replace("or cancel[o])", "or cancel[o] or retry[o])")
+    text += """
+pred retry[o: Order] {
+  o.state = Paid
+  o.state' = Paid
+  some c: Charge | c not in Order.charges and o.charges' = o.charges + c
+  all p: Order - o | p.state' = p.state and p.charges' = p.charges
+  no Declined'
+}
+"""
+    f.write_text(text)
+    errors = _errors(task_repo)
+    assert any(e.startswith("S6-COUNTEREXAMPLE E01-REQ-01 model/order.als ") for e in errors)

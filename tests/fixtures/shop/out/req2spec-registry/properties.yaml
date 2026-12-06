@@ -4,7 +4,7 @@ properties:
   statement: Paying an open order charges the order total once; paying a paid order
     is rejected.
   kind: ordering
-  formal: 'assert E01_REQ_01 { all o: Order | o.status = Paid implies no pay[o] }'
+  formal: 'assert E01_REQ_01 { always (all o: Order | o.state = Paid implies o.charges'' in o.charges) }'
   formal_lang: alloy
   sources:
   - E01-REQ-01
@@ -21,8 +21,7 @@ properties:
   task: epic-order-payment
   statement: A declined charge leaves the order open.
   kind: obligation
-  formal: 'assert E01_REQ_03 { all o: Order | declined[o] implies o.status = Open
-    }'
+  formal: 'assert E01_REQ_03 { always (all o: Order | o in Declined implies o.state = Open) }'
   formal_lang: alloy
   sources:
   - E01-REQ-03
@@ -38,8 +37,7 @@ properties:
   statement: Cancelling an open order cancels it, and cancelling a paid order refunds
     it.
   kind: ordering
-  formal: 'assert E01_REQ_04 { all o: Order | cancel[o] implies o.status = Cancelled
-    }'
+  formal: 'assert E01_REQ_04 { always (all o: Order | (o.state = Paid and o.state'' = Cancelled) implies no o.charges'') }'
   formal_lang: alloy
   sources:
   - E01-REQ-04
@@ -56,7 +54,7 @@ properties:
   task: epic-order-payment
   statement: An order is charged at most once.
   kind: invariant
-  formal: 'assert INV_1 { all o: Order | lone o.charge }'
+  formal: 'assert INV_1 { always (all o: Order | lone o.charges) }'
   formal_lang: alloy
   sources:
   - INV-1

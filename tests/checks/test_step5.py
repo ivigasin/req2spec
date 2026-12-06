@@ -52,7 +52,7 @@ def test_s5_table_without_rows(task_repo):
     _, task_dir, _ = task_repo
     f = task_dir / "05-automata.md"
     lines = [ln for ln in f.read_text(encoding="utf-8").split("\n")
-             if not ln.startswith("| Created") and not ln.startswith("| Paid")]
+             if not ln.startswith("| Open") and not ln.startswith("| Paid")]
     f.write_text("\n".join(lines), encoding="utf-8")
     assert _errors(task_repo) == ["S5-TABLE Order"]
 
@@ -124,3 +124,32 @@ def test_s5_only_the_tasks_own_properties(task_repo):
     data["properties"].append(other)
     f.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     assert check5(*task_repo[:2]).ok
+
+
+def test_s5_negative_without_own_check(task_repo):
+    _, task_dir, _ = task_repo
+    f = task_dir / "model" / "negative" / "INV_1.als"
+    f.write_text(f.read_text().replace("check INV_1 for 4 but 10 steps\n", ""))
+    assert _errors(task_repo) == ["S5-NO-NEGATIVE INV-1"]
+
+
+def test_s5_assert_on_the_same_line_as_a_predicate(task_repo):
+    _, task_dir, _ = task_repo
+    with (task_dir / "model" / "order.als").open("a", encoding="utf-8") as f:
+        f.write("pred p {} assert SameLine {}\n")
+    assert _errors(task_repo) == ["S5-EXTRA-ASSERT SameLine"]
+
+
+def test_s5_labelled_commands(task_repo):
+    _, task_dir, _ = task_repo
+    f = task_dir / "model" / "order.als"
+    f.write_text(f.read_text().replace("check INV_1 for", "c1: check INV_1 for")
+                 .replace("run witness_INV_1", "w1: run witness_INV_1"))
+    assert check5(*task_repo[:2]).ok
+
+
+def test_s5_assert_after_a_block_comment(task_repo):
+    _, task_dir, _ = task_repo
+    with (task_dir / "model" / "order.als").open("a", encoding="utf-8") as f:
+        f.write("/* c */ assert Sneaky {}\n")
+    assert _errors(task_repo) == ["S5-EXTRA-ASSERT Sneaky"]

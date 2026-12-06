@@ -8,13 +8,16 @@ from .. import documents, paths, registry
 from . import CheckResult
 
 HEADER = ("From", "Command/Event", "Guard", "To")
-_ASSERT_RE = re.compile(r"(?m)^[ \t]*assert[ \t]+([A-Za-z_][\w$']*)")
-_CHECK_RE = re.compile(r"(?m)^[ \t]*check[ \t]+([A-Za-z_][\w$']*)")
-_RUN_RE = re.compile(r"(?m)^[ \t]*run[ \t]+([A-Za-z_][\w$']*)")
+_ID = r"[A-Za-z_][\w$']*"
+_START = r"(?:^|[};])\s*"  # a statement starts at the file start or after `}` or `;`
+_LABEL = rf"(?:{_ID}\s*:\s*)?"
+_ASSERT_RE = re.compile(rf"{_START}assert\s+({_ID})", re.M)
+_CHECK_RE = re.compile(rf"{_START}{_LABEL}check\s+({_ID})", re.M)
+_RUN_RE = re.compile(rf"{_START}{_LABEL}run\s+({_ID})", re.M)
 _COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*|--[^\n]*", re.S)
 
 
-def _strip_comments(text: str) -> str:
+def strip_comments(text: str) -> str:
     return _COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
@@ -78,7 +81,7 @@ def check5(repo: Path, task_dir: Path) -> CheckResult:
     checks: set[str] = set()
     runs: set[str] = set()
     for mf in model_files(task_dir):
-        text = _strip_comments(mf.read_text(encoding="utf-8"))
+        text = strip_comments(mf.read_text(encoding="utf-8"))
         for name in _ASSERT_RE.findall(text):
             asserts[name] = asserts.get(name, 0) + 1
         checks.update(_CHECK_RE.findall(text))
@@ -94,7 +97,8 @@ def check5(repo: Path, task_dir: Path) -> CheckResult:
             errors.append(f"S5-NO-CHECK {p.id}")
         if f"witness_{n}" not in runs:
             errors.append(f"S5-NO-WITNESS {p.id}")
-        if not (task_dir / "model" / "negative" / f"{n}.als").is_file():
+        neg = task_dir / "model" / "negative" / f"{n}.als"
+        if not neg.is_file() or n not in _CHECK_RE.findall(strip_comments(neg.read_text(encoding="utf-8"))):
             errors.append(f"S5-NO-NEGATIVE {p.id}")
     errors += [f"S5-EXTRA-ASSERT {n}" for n in sorted(asserts) if n not in known]
 

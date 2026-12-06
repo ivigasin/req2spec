@@ -40,7 +40,22 @@ def check6(repo: Path, task_dir: Path) -> CheckResult:
     files += [(f, True) for f in sorted((task_dir / "model" / "negative").glob("*.als"))]
     for f, negative in files:
         rel = f.relative_to(task_dir).as_posix()
-        for c in run_alloy(f):
+        commands = run_alloy(f)
+        if negative:
+            p = by_name.get(f.stem)
+            if p is None:
+                continue  # a negative model of no alloy property of this task: nothing to judge
+            own = [c for c in commands if c.kind == "check" and c.name == f.stem]
+            if not own:
+                errors.append(f"S6-NEGATIVE-PASSES {p.id} (no check {f.stem})")
+            for c in own:
+                scope = _scope(c.scope)
+                result = "counterexample" if c.satisfiable else "no counterexample"
+                rows.append((p.id, "Alloy", f"negative: check {c.name}", rel, scope, result))
+                if not c.satisfiable:
+                    errors.append(f"S6-NEGATIVE-PASSES {p.id}")
+            continue
+        for c in commands:
             if c.kind == "check":
                 prop_name = c.name
                 result = "counterexample" if c.satisfiable else "no counterexample"
@@ -52,10 +67,7 @@ def check6(repo: Path, task_dir: Path) -> CheckResult:
             rows.append((p.id if p else "—", "Alloy", f"{c.kind} {c.name}", rel, scope, result))
             if p is None:
                 continue
-            if negative:
-                if c.kind == "check" and f.stem == prop_name and not c.satisfiable:
-                    errors.append(f"S6-NEGATIVE-PASSES {p.id}")
-            elif c.kind == "check" and c.satisfiable:
+            if c.kind == "check" and c.satisfiable:
                 errors.append(f"S6-COUNTEREXAMPLE {p.id} {rel} {scope}")
             elif c.kind == "run" and not c.satisfiable:
                 errors.append(f"S6-VACUOUS {p.id}")

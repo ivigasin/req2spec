@@ -4,12 +4,12 @@
 
 | From | Command/Event | Guard | To |
 |---|---|---|---|
-| Created | PayOrder / OrderPaid | the order is Created | Paid |
-| Created | PayOrder declined | the order is Created | Created |
-| Created | CancelOrder / OrderCancelled | the order is Created | Cancelled |
+| Open | PayOrder / OrderPaid | the order is Open | Paid |
+| Open | PayOrder declined | the order is Open | Open |
+| Open | CancelOrder / OrderCancelled | the order is Open | Cancelled |
 | Paid | CancelOrder / OrderCancelled | the order is Paid; the charge is refunded | Cancelled |
 
 Forbidden:
 - Paid to Paid: a paid order is never charged again
 - Cancelled to Paid: a cancelled order is never charged
-- Cancelled to Created: a cancelled order is never reopened
+- Cancelled to Open: a cancelled order is never reopened
