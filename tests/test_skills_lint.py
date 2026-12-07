@@ -20,9 +20,11 @@ GATE_OF = {3: 1, 4: 2, 8: 3}
 CLOSING_RULE = ("Never edit state.json, journal.log, 00-requirements.md, 06-verification.md, "
                 "the formal-spec file, story-binding.md or anything under the registry's facts "
                 "folder. Never edit a PRD, a ticket, tickets.toml or a plan.")
-FORBID = ("Never run the approve command, never create a git tag, never edit "
-          "`.req2spec/allowed_signers`, and never run `git config` on a `req2spec.*` key or edit "
-          "`~/.gitconfig`: these are the architect's actions.")
+GATE_ASK = ('Present the summary, then HALT and ask: "Approve gate {g}?" Do not continue until '
+            'the architect answers.')
+GATE_APPROVE = ('When the architect approves, run `{run} approve {g} --said "<the architect\'s '
+                'reply, word for word>"`. Any other answer is a change request: go back into '
+                'the step.')
 MEMBERS = ["req2spec", *(f"req2spec-step-{n}-{name}" for n, name in STEP_DIRS.items()), "req2spec-trace"]
 TEMPLATES = [
     "req2spec-step-1-glossary/template-01-glossary.md",
@@ -54,12 +56,14 @@ def test_step_skill(n, name):
     pos = [text.index(s) for s in SECTIONS]
     assert pos == sorted(pos)
     assert f"`{RUN} start {n}`" in text and f"`{RUN} check {n}`" in text
-    assert "Never run or suggest running the approve command yourself." in text
     assert "Never edit a PRD, a ticket, tickets.toml or a plan." in text
     for out in [o for o in STEPS[n].outputs if not o.startswith("@")]:
         assert out.rstrip("/?") in text
     if n in GATE_OF:
         assert f"`{RUN} summary {GATE_OF[n]}`" in text
+        flat = " ".join(text.split())
+        assert " ".join(GATE_ASK.format(g=GATE_OF[n]).split()) in flat
+        assert " ".join(GATE_APPROVE.format(run=RUN, g=GATE_OF[n]).split()) in flat
 
 
 @pytest.mark.parametrize("n", STEP_DIRS)
@@ -74,9 +78,11 @@ def test_before_you_start_and_finish(n):
     assert f"`{RUN} start {n}`" in _section(text, "## Before you start")
     finish = _section(text, "## Finish")
     assert f"`{RUN} check {n}`" in finish
-    assert "Never run or suggest running the approve command yourself." in finish
     if n in GATE_OF:
         assert f"`{RUN} summary {GATE_OF[n]}`" in finish
+        flat = " ".join(finish.split())
+        assert " ".join(GATE_ASK.format(g=GATE_OF[n]).split()) in flat
+        assert " ".join(GATE_APPROVE.format(run=RUN, g=GATE_OF[n]).split()) in flat
 
 
 def test_step0_uses_intake():
@@ -103,12 +109,11 @@ def test_step_specific_rules(n, needles):
         assert needle in rules, needle
 
 
-@pytest.mark.parametrize("n", sorted(GATE_OF))
-def test_gate_skills_teach_trust_root(n):
-    text = skill_text(n)
-    assert "git config --global req2spec.trustedKey" in text
-    assert ".req2spec/allowed_signers" in text
-    assert "gpg.ssh.program=... tag -s" in text
+@pytest.mark.parametrize("member", MEMBERS)
+def test_no_signing_left(member):
+    text = (SKILLS / member / "SKILL.md").read_text(encoding="utf-8")
+    for word in ("trustedKey", "allowed_signers", "tag -s", "ssh-keygen", "signed tag"):
+        assert word not in text, (member, word)
 
 
 def test_orchestrator():
@@ -170,12 +175,11 @@ def test_commands_are_real(member):
         for flag in re.findall(r"--[a-z-]+", pre):
             assert flag in ("--container", "--project-root"), (member, flag)
         for flag in re.findall(r"--[a-z-]+", rest):
-            assert cmd == "trace" and flag == "--json", (member, cmd, flag)
+            assert cmd in ("trace", "approve") and flag == {"trace": "--json", "approve": "--said"}[cmd], (member, cmd, flag)
         if cmd in ("start", "check", "rollback"):
             assert re.match(r"\s+[0-8]\b", rest), (member, cmd, rest)
         if cmd in ("summary", "approve"):
             assert re.match(r"\s+[1-3]\b", rest), (member, cmd, rest)
-    assert f"{RUN} approve" not in text, member  # skills never spell out the approve command
 
 
 _BARE = re.compile(r"`((?:start|check|rollback|summary|approve)\s+[0-9]\S*)`")
@@ -190,10 +194,9 @@ def test_no_bare_commands(doc):
 
 
 @pytest.mark.parametrize("member", ["req2spec", *(f"req2spec-step-{n}-{STEP_DIRS[n]}" for n in GATE_OF)])
-def test_agent_never_approves(member):
-    """The orchestrator and the gate skills forbid every human-only approval action."""
+def test_agent_approves_only_on_the_architects_word(member):
     text = " ".join((SKILLS / member / "SKILL.md").read_text(encoding="utf-8").split())
-    assert FORBID in text
+    assert "Never run the approve command unless the architect has just approved in this conversation." in text
 
 
 def test_no_skill_uses_reserved_prefix():

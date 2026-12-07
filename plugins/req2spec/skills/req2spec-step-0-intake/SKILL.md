@@ -18,7 +18,7 @@ insert `--container <container>` right after `req2spec.py`, or prefix the whole 
 insert `--project-root "{project-root}"` after `req2spec.py`.
 
 Exit codes: 0 ok; 1 refused or check failed; 2 tool error (a tool such as Java, the Alloy jar,
-Soufflé, git or ssh-keygen is missing or broken: stop and report it to the architect, never treat
+Soufflé or git is missing or broken: stop and report it to the architect, never treat
 it as a pass); 3 usage error (fix the command line).
 
 1. Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" start 0`.

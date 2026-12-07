@@ -73,20 +73,9 @@ A footprint item is `entity.field` or an event name. A variant name is letters, 
 
 1. Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" check 4`.
 2. Fix every reported code and run the check again until it passes (exit 0).
-3. Stop at gate 2. Tell the architect to run
-   `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 2` (with the container, as
-   above), read the cross-cutting properties it lists, and approve the gate if the boundaries are
-   right. Then stop: step 5 cannot start until the gate is approved.
-4. Tell the architect how approval works; every part of it is a human action:
-   - once per machine, `git config --global req2spec.trustedKey <SHA256 fingerprint>`, with the
-     `SHA256:...` fingerprint of their SSH signing key (`ssh-keygen -lf <key>.pub`); `summary`
-     prints it as `Trusted key:`, before `Digest:`;
-   - once per repository, a committed `.req2spec/allowed_signers`; the first commit that touches it
-     must be signed by that trusted key;
-   - for the gate, the signed tag: the exact `git -c gpg.format=ssh -c gpg.ssh.program=... tag -s ...` command `summary` prints (SSH-signed
-     tags only), and then the approval itself, as described in the module's help topic
-     (`bmod-req2spec/help/req2spec.md`).
+3. Gate 2. Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 2` (with the
+   container, as above). Present the summary, then HALT and ask: "Approve gate 2?" Do not continue
+   until the architect answers.
+4. When the architect approves, run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 2 --said "<the architect's reply, word for word>"`. Any other answer is a change request: go back into the step.
 
-Never run the approve command, never create a git tag, never edit `.req2spec/allowed_signers`, and
-never run `git config` on a `req2spec.*` key or edit `~/.gitconfig`: these are the architect's
-actions. Never run or suggest running the approve command yourself.
+Never run the approve command unless the architect has just approved in this conversation.

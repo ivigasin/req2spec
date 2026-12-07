@@ -1,6 +1,6 @@
 ---
 name: req2spec-trace
-description: Use when Sofia has sliced stories for a container whose req2spec formal specification is approved (gate 3), or before a build starts on it. Runs req2spec trace and checks that every property is bound to a live story that lists the specification in its context.
+description: Use when Sofia has sliced stories for a container whose req2spec formal specification is final (gate 3), or before a build starts on it. Runs req2spec trace and checks that every property is bound to a live story that lists the specification in its context.
 ---
 
 # req2spec story trace
@@ -50,12 +50,10 @@ insert `--project-root "{project-root}"` after `req2spec.py`.
 - `TR-NO-TICKETS`: the container has no stories yet; Sofia slices them first.
 - `TR-BAD-TICKETS <container>: <reason>`: BMAD itself would refuse the tickets; Sofia fixes them.
 - `TR-NOT-LEAF`: the container holds child epics; run trace on the epic that owns the specification.
-- `TR-STALE <task>: <detail>`: the specification is not approved, a gate's signed tag was refused, or a step went stale (a PRD or task file changed). Go back to the `req2spec` skill, which picks up the step to redo.
-- `TR-STALE <task>: gate N cannot be verified here: <why>; …`: the approval may well be valid, but this machine cannot check it. `trace` needs `req2spec.trustedKey` in this account's global git config, `ssh-keygen`, full (not shallow) history and the gate tags (`git fetch --tags`). Tell the user what is missing; do not roll anything back.
+- `TR-STALE <task>: <detail>`: the specification is not approved, a gate's approval no longer matches the files, or a step went stale (a PRD or task file changed). Go back to the `req2spec` skill, which picks up the step to redo.
 
 ## Rules
 
 - Never edit tickets: req2spec reports, Sofia changes stories, `tickets.toml` and plans.
 - Never edit `story-binding.md`; `trace` rewrites it on every run.
-- Never run or suggest running the approve command yourself.
 - Never edit state.json, journal.log, 00-requirements.md, 06-verification.md, the formal-spec file, story-binding.md or anything under the registry's facts folder. Never edit a PRD, a ticket, tickets.toml or a plan.

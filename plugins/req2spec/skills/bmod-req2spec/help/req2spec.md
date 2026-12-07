@@ -1,6 +1,6 @@
 ---
 title: "req2spec: from a settled PRD to a checked formal specification"
-when: "PRD or epic PRD settled, before arch-spine / arch-epic and before slicing stories; formal properties, gap questions, module boundaries, state machines, signed architect gates, story trace"
+when: "PRD or epic PRD settled, before arch-spine / arch-epic and before slicing stories; formal properties, gap questions, module boundaries, state machines, architect gates, story trace"
 tags: [req2spec, formal-spec, properties, invariants, alloy, z3, datalog, gates, boundaries, trace]
 ---
 
@@ -39,7 +39,7 @@ output (a PRD edit included) drops that step and every later one back to draft.
 - Gate 2 stands after step 4: the module boundaries.
 - Gate 3 stands after step 8: the final specification.
 
-Only the architect approves a gate. The agent stops at each gate and never runs `approve`.
+Only the architect approves a gate. At each gate the agent shows the `summary`, HALTs and asks "Approve gate N?"; it records the architect's answer with `approve N --said` and never approves on its own.
 
 ## Where files go
 
@@ -53,26 +53,17 @@ Only the architect approves a gate. The agent stops at each gate and never runs 
   spec-parts/01-scope.md  upstream-changes.md (optional)
   story-binding.md                        written by `trace`
   state.json  journal.log                 written by the gatekeeper only
-.req2spec/allowed_signers
 ```
 
 The slug is the container folder name without its `program-`, `initiative-` or `epic-` prefix.
 
-## How the architect approves a gate
+## How a gate is approved
 
-The commands below are the architect's, typed by a person; the agent never runs them.
+1. The agent runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> summary <gate>` and shows it. It prints what changed, the new assumptions, the irreversible properties next to their paraphrases and the `Digest:`.
+2. The agent asks "Approve gate N?" and waits for the architect.
+3. When the architect approves, the agent runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> approve <gate> --said "<the architect's reply, word for word>"`. It prints `approved gate N (digest ...)`. Gate 3 also sets `status: final` in the specification. Any other answer is a change request: the agent goes back into the step.
 
-1. Once per machine: `git config --global req2spec.trustedKey <SHA256 fingerprint>` with the
-   fingerprint of the architect's SSH signing key (`ssh-keygen -lf <key>.pub`).
-2. Once per repository: commit `.req2spec/allowed_signers` (git's allowed-signers format). The first
-   commit that touches it must be signed by the trusted key; every later change must be signed by a
-   key already listed.
-3. For each gate: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> summary <gate>`.
-   Read the summary. It prints `Trusted key:`, `Digest:` and the exact `git -c gpg.format=ssh -c gpg.ssh.program=... tag -s ...` command.
-4. Run that tag command as printed (it pins `gpg.format=ssh` and `gpg.ssh.program`): SSH-signed tags only.
-5. `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> approve <gate>`.
-   It checks the signature against `.req2spec/allowed_signers` and the digest against the current
-   files. Gate 3 also sets `status: approved` in the specification.
+An approval holds while the files are unchanged; a change to a gated file makes the gate need approval again.
 
 After gate 3, Sofia (`bmad-agent-po`) lists the specification in the container's `companions:` and
 in each story's `context:`. When the stories exist, the `req2spec-trace` skill runs `trace`; it and

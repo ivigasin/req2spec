@@ -77,5 +77,5 @@ def test_routing_has_method_slot():
 def test_help_topic():
     meta, body = fm.split((RECORD / "help" / "req2spec.md").read_text(encoding="utf-8"))
     assert meta["title"] and meta["when"] and meta["tags"]
-    for word in ("Gate 1", "Gate 2", "Gate 3", "formal-spec-", "summary", "tag -s"):
+    for word in ("Gate 1", "Gate 2", "Gate 3", "formal-spec-", "summary", "Approve"):
         assert word in body, word

@@ -60,8 +60,6 @@ post_install_message = '''
 req2spec turns a settled PRD into a checked formal specification before architecture: nine steps, three architect gates, Z3, Alloy 6 and Datalog checks.
 
 It needs Java 17+, the Alloy 6 jar and Soufflé; start with the `req2spec` skill after a PRD is settled.
-
-Before gate 1 the architect runs `git config --global req2spec.trustedKey <SHA256 fingerprint>` once, and commits `.req2spec/allowed_signers` in a commit signed by that key.
 '''
 
 [[bmod.config_questions]]

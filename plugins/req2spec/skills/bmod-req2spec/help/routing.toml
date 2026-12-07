@@ -1,10 +1,10 @@
 [module]
-role = "Formal specification of one settled PRD container (epic, or initiative without epics): properties, module boundaries and state machines checked by Z3, Alloy 6 and Datalog, behind three signed architect gates."
+role = "Formal specification of one settled PRD container (epic, or initiative without epics): properties, module boundaries and state machines checked by Z3, Alloy 6 and Datalog, behind three architect gates."
 not_for = "Writing or coaching a PRD (bmad-agent-pm), slicing stories (bmad-agent-po), architecture documents (bmad-agent-architect), or code."
 rules = [
   "One req2spec task per container; files go to <container>/formal-spec-<slug>/ and the registry to {output_folder}/req2spec-registry/.",
   "req2spec never edits a PRD, a ticket or tickets.toml; missing ids go to upstream-changes.md for John or Sofia.",
-  "Only the architect approves a gate, with a signed git tag; the agent never runs approve.",
+  "Only the architect approves a gate, in the chat; the agent asks, then records the answer with approve --said.",
 ]
 
 [[routes]]
