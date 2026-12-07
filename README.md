@@ -25,6 +25,9 @@ an invariant, and nothing stops an agent from approving its own work. req2spec a
 A program, the gatekeeper (`req2spec.py`), runs every check and refuses any step out of order. The
 agent writes the documents; the gatekeeper and the architect decide whether they pass.
 
+New here? [docs/install-and-use.md](docs/install-and-use.md) walks through installing req2spec and
+taking one epic through all three gates. The rest of this README is the reference.
+
 ## Where it sits in the BMAD flow
 
 ```
