@@ -78,8 +78,13 @@ override:
    - the irreversible properties next to their paraphrases;
    - `Digest:`.
 
-   Present it, then HALT and ask "Approve gate <G>?" (G is 1, 2 or 3 as above). Do not continue until the architect answers.
-   When the architect approves, run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 1|2|3 --said "<the architect's reply, word for word>"`. Any other answer is a change request: load that step's skill to rework it.
+   Present it, then HALT and ask "Approve gate <G>?" (G is the gate number above). Do not continue until the architect answers.
+   When the architect approves, run the line for that gate, with the architect's reply word for word:
+   - step 3, gate 1: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 1 --said "<the architect's reply, word for word>"`;
+   - step 4, gate 2: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 2 --said "<the architect's reply, word for word>"`;
+   - step 8, gate 3: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 3 --said "<the architect's reply, word for word>"`.
+
+   Any other answer is a change request: load that step's skill to rework it, and once its `check` passes, ask the gate again.
 3. If no gate stopped you, take the first step that is not `verified` or `approved`, and load that
    step's skill:
 

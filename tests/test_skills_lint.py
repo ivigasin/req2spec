@@ -124,6 +124,9 @@ def test_orchestrator():
             "cite its property ids in every AD-n; treat its module boundaries as binding, and ask the "
             "architect to reopen req2spec gate 2 to change them.") in text
     assert f"`{RUN} init`" in text and "req2spec-trace" in text
+    for g in (1, 2, 3):
+        assert f'`{RUN} approve {g} --said "<the architect\'s reply, word for word>"`' in text
+    assert "Approve gate" in text and "HALT" in text
     assert "after John, the PM (`bmad-agent-pm`)" in text  # the ordering that bmod.toml cannot carry
 
 

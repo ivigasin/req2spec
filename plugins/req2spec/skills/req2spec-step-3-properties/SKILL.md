@@ -98,6 +98,6 @@ satisfiable on its own and unsatisfiable together with the invariant; add any co
 3. Gate 1. Run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" summary 1` (with the
    container, as above). Present the summary, then HALT and ask: "Approve gate 1?" Do not continue
    until the architect answers.
-4. When the architect approves, run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 1 --said "<the architect's reply, word for word>"`. Any other answer is a change request: go back into the step.
+4. When the architect approves, run `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" approve 1 --said "<the architect's reply, word for word>"`. Any other answer is a change request: go back into the step. Once `check` passes again, ask the gate again.
 
 Never run the approve command unless the architect has just approved in this conversation.
