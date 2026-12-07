@@ -119,7 +119,8 @@ def test_signers_changed_by_signed_commit_accepted(gated):
 def test_summary_contains_command_and_paraphrase(gated):
     s = summary(gated.repo, gated.task_dir, 1)
     d = gate_digest(gated.repo, gated.task_dir, 1)
-    assert f'git tag -s {tag_name(gated.task, 1, d)} -m "{tag_message(1, d)}"' in s
+    assert f'tag -s {tag_name(gated.task, 1, d)} -m "{tag_message(1, d)}"' in s
+    assert "To approve:\ngit -c gpg.format=ssh -c gpg.ssh.program=/" in s
     assert "An order is charged at most once." in s and "Irreversible properties:" in s
     assert "Paying the same order twice must never take money twice." in s
     assert f"Digest: {d}" in s

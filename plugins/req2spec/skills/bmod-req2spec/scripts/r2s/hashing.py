@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from pathlib import Path
 
-from . import fm, paths, registry
+from . import bmad_ids, fm, paths, registry
 from .state import Step
 
 SPEC_VOLATILE_KEYS = ("status", "updated")
@@ -26,6 +28,19 @@ def _spec_bytes(task_dir: Path) -> bytes | None:
     return fm.join(meta, body).encode("utf-8")
 
 
+# editor and OS litter under model/: never part of the model (dotfiles, vim swap, emacs backup/lock)
+_JUNK_RE = re.compile(r"(^|/)\.|\.sw[a-p]$|~$|(^|/)#[^/]*#$")
+
+
+def _sources(repo: Path, task_dir: Path, recorded: list) -> list[str]:
+    """The sources 00-requirements.md lists, plus any the BMAD tree declares now (a new PRD)."""
+    try:
+        found = [paths.rel(repo, p) for p in bmad_ids.discover_sources(repo, task_dir.parent)]
+    except OSError:
+        found = []
+    return sorted({*map(str, recorded), *found})
+
+
 def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
     pairs: list[tuple[str, str]] = []
     for out in step.outputs:
@@ -34,13 +49,16 @@ def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
             if not req.is_file():
                 return None
             meta, _ = fm.split(req.read_text(encoding="utf-8"))
-            for src in meta.get("sources") or []:
+            for src in _sources(repo, task_dir, meta.get("sources") or []):
                 f = repo / src
                 pairs.append((f"@sources:{src}", _sha(f.read_bytes()) if f.is_file() else "missing"))
         elif out.startswith("@registry:"):
             reg = registry.load_registry(repo)
             task = paths.task_name(task_dir.parent)
             pairs.append((out, _sha(registry.projection(reg, task, int(out.split(":")[1])))))
+        elif out == "@declarations":
+            f = paths.registry_dir(repo) / "declarations.smt2"
+            pairs.append((out, _sha(f.read_bytes()) if f.is_file() else "absent"))
         elif out == "@spec":
             data = _spec_bytes(task_dir)
             if data is None:
@@ -48,7 +66,9 @@ def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
             pairs.append((out, _sha(data)))
         elif out.endswith("/"):
             d = task_dir / out
-            files = sorted(p for p in d.rglob("*") if p.is_file()) if d.is_dir() else []
+            files = sorted(p for p in d.rglob("*")
+                           if p.is_file() and not _JUNK_RE.search(p.relative_to(d).as_posix())
+                           ) if d.is_dir() else []
             if not files:
                 return None
             pairs.extend((paths.rel(task_dir, p), _sha(p.read_bytes())) for p in files)
@@ -60,4 +80,5 @@ def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
             if not f.is_file():
                 return None
             pairs.append((out, _sha(f.read_bytes())))
-    return _sha("\n".join(f"{n}\t{h}" for n, h in sorted(pairs)).encode("utf-8"))
+    # JSON, not "name<TAB>hash" lines: names under model/ are the agent's and may hold tabs/newlines
+    return _sha(json.dumps(sorted(pairs), ensure_ascii=True).encode("utf-8"))

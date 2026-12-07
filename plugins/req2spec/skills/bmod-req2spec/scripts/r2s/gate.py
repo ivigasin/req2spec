@@ -146,6 +146,38 @@ def _block(title: str, lines: list[str]) -> str:
     return "\n".join([title, *(lines or ["none"]), ""])
 
 
+def _changed_steps(repo: Path, task_dir: Path, gate: int, snap: dict | None) -> list[str]:
+    """Steps up to the gate whose outputs differ from the last approval's snapshot."""
+    old = (snap or {}).get("steps")
+    if not isinstance(old, dict):
+        return []
+    out = []
+    for step in st.STEPS[:GATES[gate] + 1]:
+        if old.get(str(step.id)) != step_fingerprint(repo, task_dir, step):
+            out.append(f"- step {step.id} {step.name}: " + ", ".join(map(_output_label, step.outputs)))
+    return out
+
+
+def _output_label(out: str) -> str:
+    if out.startswith("@registry:"):
+        return f"registry (step {out.split(':')[1]} fields)"
+    return {"@sources": "BMAD sources", "@declarations": "declarations.smt2",
+            "@spec": "specification file"}.get(out, out.rstrip("?"))
+
+
+def _non_properties(repo: Path, task: str) -> list[str]:
+    reg = registry.load_registry(repo)
+    mine = sorted((n for n in reg.non_properties if n.get("task") == task),
+                  key=lambda n: str(n.get("id")))
+    return [f"- {n.get('id')}: {n.get('reason') or '(no reason)'}" for n in mine]
+
+
+def tag_command(keygen: str, tag: str, msg: str) -> str:
+    """The command the architect types. Signing is pinned to SSH and to this ssh-keygen, so a
+    repo-local `gpg.format` or `gpg.ssh.program` cannot take the signature over."""
+    return f'git -c gpg.format=ssh -c gpg.ssh.program={keygen} tag -s {tag} -m "{msg}"'
+
+
 def summary(repo: Path, task_dir: Path, gate: int) -> str:
     task = paths.task_name(task_dir.parent)
     digest = gate_digest(repo, task_dir, gate)
@@ -153,6 +185,7 @@ def summary(repo: Path, task_dir: Path, gate: int) -> str:
     snap = _load_snapshot(task_dir, gate)
     old = {p["id"]: p for p in snap["properties"]} if snap else {}
     changed = [p["id"] for p in props if old.get(p["id"]) != p]
+    changed_steps = _changed_steps(repo, task_dir, gate, snap)
     req = task_dir / "00-requirements.md"
     sources = (fm.split(req.read_text(encoding="utf-8"))[0].get("sources") or []) if req.is_file() else []
     known = set(snap["assumptions"]) if snap else set()
@@ -164,18 +197,20 @@ def summary(repo: Path, task_dir: Path, gate: int) -> str:
         irreversible += [f"- {p.id}: {p.statement}", f"  {p.paraphrase or '(no paraphrase)'}"]
     blocks = [
         f"Gate {gate} — {task}\n",
-        _block("Changed since last approval:", [f"- {i}" for i in changed]),
+        _block("Changed since last approval:", [f"- {i}" for i in changed] + changed_steps),
         _block("Sources:", [f"- {s}" for s in sources]),
         _block("New assumptions:", [f"- {a}" for a in new_assumptions]),
         _block("Irreversible properties:", irreversible),
+        _block("Not formalized:", _non_properties(repo, task)),
     ]
     if gate in (2, 3):
         blocks.append(_block("Cross-cutting properties:", [f"- {k}" for k in _crosscutting(task_dir)]))
     tag, msg = tag_name(task, gate, digest), tag_message(gate, digest)
-    trusted = _read_trusted_key(_Git(repo)) or f"not set \u2014 run {TRUST_HINT}"
+    g = _Git(repo)
+    trusted = _read_trusted_key(g) or f"not set \u2014 run {TRUST_HINT}"
     blocks.append(f"Trusted key: {trusted}\n")
     blocks.append(f"Digest: {digest}\n")
-    blocks.append(f'To approve:\ngit tag -s {tag} -m "{msg}"\n')
+    blocks.append(f"To approve:\n{tag_command(g.keygen, tag, msg)}\n")
     return "\n".join(blocks)
 
 
@@ -583,8 +618,18 @@ def _verify_tag(g: _Git, objs: _Objects, tag: str, gate: int, digest: str, allow
 
 
 def approve(repo: Path, task_dir: Path, gate: int) -> str:
+    """Approve the gate through its signed tag; a refusal is journaled before it is raised."""
+    try:
+        return _approve(repo, task_dir, gate)
+    except (GateError, ToolError) as e:
+        journal.append(task_dir, "gatekeeper", "approve-refused", step=GATES[gate], gate=gate,
+                       error=str(e))
+        raise
+
+
+def _approve(repo: Path, task_dir: Path, gate: int) -> str:
     state = st.load_state(task_dir)
-    st.refresh(repo, task_dir, state)
+    st.refresh_logged(repo, task_dir, state)
     st.save_state(task_dir, state)
     n = GATES[gate]
     status = state.steps[n].status
@@ -597,7 +642,8 @@ def approve(repo: Path, task_dir: Path, gate: int) -> str:
     state.steps[n].status = st.Status.APPROVED
     snap = {"gate": gate, "digest": digest,
             "properties": _step3_properties(repo, state.task),
-            "assumptions": _assumption_ids(task_dir)}
+            "assumptions": _assumption_ids(task_dir),
+            "steps": {str(s.id): step_fingerprint(repo, task_dir, s) for s in st.STEPS[:n + 1]}}
     _snapshot_file(task_dir, gate).write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
     st.save_state(task_dir, state)
     if gate == 3:
@@ -622,15 +668,60 @@ def _set_spec_meta(task_dir: Path, **changes: str) -> None:
     f.write_text(fm.join({**meta, **changes}, body), encoding="utf-8", newline="\n")
 
 
-def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path | None = None) -> None:
-    """Registry property status follows step 3; the specification's `status` follows step 8."""
-    want = "approved" if state.steps[3].status is st.Status.APPROVED else "draft"
+def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> None:
+    """Registry property status follows gate 1; the specification's `status` follows gate 3.
+    Each counts as approved only when state.json says so and the signed tag verifies now."""
+    want = "approved" if gate_approved(repo, task_dir, state, 1)[0] else "draft"
     reg = registry.load_registry(repo)
     mine = [p for p in reg.properties if p.task == task]
     if not all(p.status == want for p in mine):
         for p in mine:
             p.status = want
         registry.save_registry(repo, reg)
-    if task_dir is not None:
-        spec = "approved" if state.steps[8].status is st.Status.APPROVED else "draft"
-        _set_spec_meta(task_dir, status=spec)
+    spec = "approved" if gate_approved(repo, task_dir, state, 3)[0] else "draft"
+    _set_spec_meta(task_dir, status=spec)
+
+
+# --- approvals in use --------------------------------------------------------
+#
+# state.json is a file in the agent's work tree: an `approved` there is a claim, not a fact. Wherever
+# an approval opens something (a later step, the trace, `status: approved`), the gate's signed tag
+# over the current digest is verified again, through the same path `approve` uses.
+
+_VERIFIED: dict[tuple, str | None] = {}
+
+
+def clear_cache() -> None:
+    _VERIFIED.clear()
+
+
+def approval_problem(repo: Path, task_dir: Path, task: str, gate: int) -> str | None:
+    """None when the gate's signed tag over the files as they are now verifies; else why not.
+
+    Cached per process by the digest, the tag object, HEAD and the signers file."""
+    try:
+        digest = gate_digest(repo, task_dir, gate)
+        name = tag_name(task, gate, digest)
+        g = _Git(repo)
+        ref = g.run("rev-parse", "--verify", "-q", f"refs/tags/{name}").stdout.strip()
+        head = g.run("rev-parse", "--verify", "-q", "HEAD").stdout.strip()
+        f = repo / SIGNERS
+        signers = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else ""
+        key = (str(repo), name, digest, ref, head, signers, _read_trusted_key(g))
+        if key in _VERIFIED:
+            return _VERIFIED[key]
+        objs, allowed = _verify_signers(repo, g)
+        _verify_tag(g, objs, name, gate, digest, allowed)
+        _VERIFIED[key] = None
+        return None
+    except (GateError, ToolError, OSError) as e:
+        return str(e) or type(e).__name__
+
+
+def gate_approved(repo: Path, task_dir: Path, state: st.TaskState, gate: int) -> tuple[bool, str]:
+    """(approved, why not): state.json says approved and the signed tag verifies now."""
+    n = GATES[gate]
+    if state.steps[n].status is not st.Status.APPROVED:
+        return False, f"step {n} is {state.steps[n].status.value}"
+    why = approval_problem(repo, task_dir, state.task, gate)
+    return (False, why) if why else (True, "")

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import assemble, bmad_ids, documents, gate, journal, paths, state as st, trace as tr
+from . import assemble, bmad_ids, boundaries, documents, gate, journal, paths, state as st, trace as tr
 from .checks import CHECKS
 from .errors import GateError, ToolError
 from .hashing import step_fingerprint
@@ -121,7 +121,7 @@ def _load(task_dir: Path, repo: Path) -> st.TaskState | None:
         _err("not initialised: run init first")
         return None
     state = st.load_state(task_dir)
-    st.refresh(repo, task_dir, state)
+    st.refresh_logged(repo, task_dir, state)
     st.save_state(task_dir, state)
     return state
 
@@ -150,7 +150,8 @@ def _start(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
     if current in (st.Status.VERIFIED, st.Status.APPROVED):
         _err(f"step {n} is {current.value}; use rollback {n}")
         return 1
-    ok, reason = st.can_start(state, n)
+    ok, reason = st.can_start(
+        state, n, lambda g: gate.approval_problem(repo, task_dir, state.task, g))
     if not ok:
         _err(reason)
         return 1
@@ -193,6 +194,9 @@ def _assemble(repo: Path, task_dir: Path) -> int:
         f = assemble.assemble(repo, task_dir)
     except assemble.MissingPart as e:
         _err(str(e))
+        return 1
+    except boundaries.FactError as e:
+        _err(f"S8-FACTS {e}")
         return 1
     except ToolError as e:
         _err(str(e))
@@ -262,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         _err(str(e))
         return 2
     paths.export_tool_env(repo)
+    gate.clear_cache()
     task_dir = paths.run_dir(container)
     if args.command == "init":
         return _init(repo, container, task_dir)
@@ -311,12 +316,9 @@ def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
     if args.command == "approve":
         try:
             principal = gate.approve(repo, task_dir, args.gate)
-        except GateError as e:
+        except (GateError, ToolError) as e:  # gate.approve has journaled the refusal
             _err(str(e))
-            return 1
-        except ToolError as e:
-            _err(str(e))
-            return 2
+            return 1 if isinstance(e, GateError) else 2
         state.steps.update(st.load_state(task_dir).steps)
         print(f"approved by {principal}")
         return 0

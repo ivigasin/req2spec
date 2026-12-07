@@ -11,9 +11,10 @@ def _file(task_dir: Path) -> Path:
 
 
 def append(task_dir: Path, actor: str, action: str, step: int | None = None,
-           gate: int | None = None, fingerprint: str | None = None) -> None:
+           gate: int | None = None, fingerprint: str | None = None, **extra) -> None:
+    """`extra` adds keys after the fixed ones (`steps`, `reason`, `error`, ...)."""
     entry = {"ts": datetime.now(timezone.utc).isoformat(), "actor": actor, "action": action,
-             "step": step, "gate": gate, "fingerprint": fingerprint}
+             "step": step, "gate": gate, "fingerprint": fingerprint, **extra}
     with _file(task_dir).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

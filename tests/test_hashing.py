@@ -80,3 +80,61 @@ def test_fingerprint_of_directory_changes_with_content(task_repo):
     assert two != one
     (model / "b.als").write_text("sig C {}")
     assert step_fingerprint(repo, task_dir, STEPS[5]) != two
+
+
+def test_declarations_feed_step_3_fingerprint(task_repo):
+    repo, task_dir, _ = task_repo
+    absent = step_fingerprint(repo, task_dir, STEPS[3])
+    decl = repo / "out" / "req2spec-registry" / "declarations.smt2"
+    decl.write_text("(declare-const x Int)\n")
+    present = step_fingerprint(repo, task_dir, STEPS[3])
+    assert present is not None and present != absent
+    decl.write_text("(declare-const x Real)\n")
+    assert step_fingerprint(repo, task_dir, STEPS[3]) != present
+    decl.unlink()
+    assert step_fingerprint(repo, task_dir, STEPS[3]) == absent
+
+
+def test_newly_discovered_source_changes_step_0_fingerprint(task_repo):
+    repo, task_dir, _ = task_repo
+    before = step_fingerprint(repo, task_dir, STEPS[0])
+    run = task_dir.parent / "prd-epic-order-payment"
+    run.mkdir()
+    (run / "prd-epic-order-payment.md").write_text(
+        "---\ntemplate: prd-epic\n---\n# PRD\n\n## Requirements\n\n- **REQ-1 — X:** The system shall x.\n")
+    after = step_fingerprint(repo, task_dir, STEPS[0])
+    assert after is not None and after != before
+
+
+def test_pair_encoding_does_not_collide(task_repo):
+    """A name holding a tab and a newline cannot pose as two (name, hash) pairs."""
+    import hashlib
+    repo, task_dir, _ = task_repo
+    (task_dir / "05-automata.md").write_text("# Automata\n")
+    model = task_dir / "model"
+    model.mkdir()
+    (model / "a.als").write_text("X")
+    (model / "z").write_text("Y")
+    two = step_fingerprint(repo, task_dir, STEPS[5])
+    (model / "a.als").unlink()
+    (model / "z").unlink()
+    h = hashlib.sha256(b"X").hexdigest()
+    forged = model / f"a.als\t{h}\nmodel"
+    forged.mkdir()
+    (forged / "z").write_text("Y")
+    assert step_fingerprint(repo, task_dir, STEPS[5]) != two
+
+
+def test_model_fingerprint_ignores_dotfiles_and_swap_files(task_repo):
+    repo, task_dir, _ = task_repo
+    (task_dir / "05-automata.md").write_text("# Automata\n")
+    model = task_dir / "model"
+    (model / "negative").mkdir(parents=True)
+    (model / "a.als").write_text("sig A {}")
+    base = step_fingerprint(repo, task_dir, STEPS[5])
+    for name in (".DS_Store", ".a.als.swp", "a.als.swp", "a.als.swo", "a.als~", "#a.als#",
+                 "negative/.x.als.swp", ".hidden/b.als"):
+        f = model / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("junk")
+    assert step_fingerprint(repo, task_dir, STEPS[5]) == base

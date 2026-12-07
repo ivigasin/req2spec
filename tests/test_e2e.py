@@ -17,7 +17,7 @@ from conftest import ROOT
 from r2s import fm
 from r2s.assemble import SPEC_HEADINGS
 from r2s.cli import main
-from r2s.gate import gate_digest, tag_message, tag_name
+from r2s.gate import _ssh_keygen, gate_digest, tag_command, tag_message, tag_name
 from r2s.state import STEPS, Status, load_state
 
 pytestmark = pytest.mark.tool
@@ -64,7 +64,9 @@ def walk_all_gates(run: Runner, git) -> None:
             d = gate_digest(run.root, run.task_dir, gate)
             name, msg = tag_name(TASK, gate, d), tag_message(gate, d)
             assert run("summary", str(gate)) == 0, run.err
-            assert f'git tag -s {name} -m "{msg}"' in run.out.splitlines()   # what the architect types
+            assert tag_command(_ssh_keygen(), name, msg) in run.out.splitlines()   # what the architect types
+            assert tag_command(_ssh_keygen(), name, msg).startswith(
+                "git -c gpg.format=ssh -c gpg.ssh.program=/")
             git.sign_tag(name, msg)
             assert run("approve", str(gate)) == 0, run.err
             assert run.out.strip() == "approved by architect"

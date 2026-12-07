@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from . import paths, registry, state as st
+from . import gate, paths, registry, state as st
 
 TICKETS = "tickets"                                   # T 80
 BREAKDOWN = "tickets.toml"                            # T 79
@@ -350,6 +350,10 @@ def _stale(repo: Path, task_dir: Path) -> Finding | None:
     status = state.steps[8].status
     if status is not st.Status.APPROVED:
         return Finding("TR-STALE", task, f"step 8 is {status.value}")
+    for g in sorted(gate.GATES):  # an `approved` in state.json counts only with its signed tag
+        ok, why = gate.gate_approved(repo, task_dir, state, g)
+        if not ok:
+            return Finding("TR-STALE", task, f"gate {g} not approved: {why}")
     return None
 
 
