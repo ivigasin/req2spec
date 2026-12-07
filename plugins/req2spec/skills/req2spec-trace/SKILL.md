@@ -50,7 +50,8 @@ insert `--project-root "{project-root}"` after `req2spec.py`.
 - `TR-NO-TICKETS`: the container has no stories yet; Sofia slices them first.
 - `TR-BAD-TICKETS <container>: <reason>`: BMAD itself would refuse the tickets; Sofia fixes them.
 - `TR-NOT-LEAF`: the container holds child epics; run trace on the epic that owns the specification.
-- `TR-STALE <task>: <detail>`: the specification is not approved, or a step went stale (a PRD or task file changed). Go back to the `req2spec` skill, which picks up the step to redo.
+- `TR-STALE <task>: <detail>`: the specification is not approved, a gate's signed tag was refused, or a step went stale (a PRD or task file changed). Go back to the `req2spec` skill, which picks up the step to redo.
+- `TR-STALE <task>: gate N cannot be verified here: <why>; …`: the approval may well be valid, but this machine cannot check it. `trace` needs `req2spec.trustedKey` in this account's global git config, `ssh-keygen`, full (not shallow) history and the gate tags (`git fetch --tags`). Tell the user what is missing; do not roll anything back.
 
 ## Rules
 

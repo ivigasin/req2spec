@@ -133,8 +133,10 @@ def test_model_fingerprint_ignores_dotfiles_and_swap_files(task_repo):
     (model / "a.als").write_text("sig A {}")
     base = step_fingerprint(repo, task_dir, STEPS[5])
     for name in (".DS_Store", ".a.als.swp", "a.als.swp", "a.als.swo", "a.als~", "#a.als#",
-                 "negative/.x.als.swp", ".hidden/b.als"):
+                 "negative/.x.als.swp", ".hidden/b.als.swp"):
         f = model / name
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("junk")
     assert step_fingerprint(repo, task_dir, STEPS[5]) == base
+    (model / ".hidden" / "b.als").write_text("sig B {}")   # a hidden model file is still hashed
+    assert step_fingerprint(repo, task_dir, STEPS[5]) != base

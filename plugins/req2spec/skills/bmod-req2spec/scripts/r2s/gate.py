@@ -8,6 +8,7 @@ import json
 import os
 import pwd
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ from pathlib import Path
 import yaml
 
 from . import documents, fm, journal, paths, registry, state as st
-from .errors import GateError, ToolError
+from .errors import GateError, ToolError, Unverifiable
 from .hashing import step_fingerprint
 
 GATES: dict[int, int] = {1: 3, 2: 4, 3: 8}
@@ -175,7 +176,7 @@ def _non_properties(repo: Path, task: str) -> list[str]:
 def tag_command(keygen: str, tag: str, msg: str) -> str:
     """The command the architect types. Signing is pinned to SSH and to this ssh-keygen, so a
     repo-local `gpg.format` or `gpg.ssh.program` cannot take the signature over."""
-    return f'git -c gpg.format=ssh -c gpg.ssh.program={keygen} tag -s {tag} -m "{msg}"'
+    return f'git -c gpg.format=ssh -c gpg.ssh.program={shlex.quote(keygen)} tag -s {tag} -m "{msg}"'
 
 
 def summary(repo: Path, task_dir: Path, gate: int) -> str:
@@ -221,12 +222,12 @@ _SSH_SIG = "-----BEGIN SSH SIGNATURE-----"
 
 def _require_full_history(g: _Git) -> None:
     if g.ok("rev-parse", "--is-shallow-repository").strip() == "true":
-        raise GateError("repository is shallow; approval needs full history")
+        raise Unverifiable("repository is shallow; approval needs full history")
     common = Path(g.ok("rev-parse", "--git-common-dir").strip())
     if not common.is_absolute():
         common = g.repo / common
     if (common / "info" / "grafts").exists():
-        raise GateError("repository uses grafts; approval needs real history")
+        raise Unverifiable("repository uses grafts; approval needs real history")
 
 
 def _account_home() -> Path:
@@ -256,7 +257,7 @@ def _read_trusted_key(g: _Git) -> str:
 def _trusted_key(g: _Git) -> str:
     key = _read_trusted_key(g)
     if not key:
-        raise GateError(f"no trusted key; run `{TRUST_HINT}` once")
+        raise Unverifiable(f"no trusted key; run `{TRUST_HINT}` once")
     return key
 
 
@@ -602,7 +603,9 @@ def _verify_tag(g: _Git, objs: _Objects, tag: str, gate: int, digest: str, allow
     """Principal of the signed tag `tag`, read and hash-verified by the gate itself."""
     ref = g.run("rev-parse", "--verify", "-q", f"refs/tags/{tag}")
     oid = ref.stdout.strip() if ref.returncode == 0 else ""
-    if not oid or objs.type(objs.oid(oid)) != "tag":
+    if not oid:  # absent here: never signed, or not fetched (`git fetch --tags`)
+        raise Unverifiable(f"no approval tag {tag}; run `req2spec summary {gate}`")
+    if objs.type(objs.oid(oid)) != "tag":
         raise GateError(f"no approval tag {tag}; run `req2spec summary {gate}`")
     raw = objs.read(oid, "tag")
     split = _tag_signature(raw)
@@ -670,16 +673,27 @@ def _set_spec_meta(task_dir: Path, **changes: str) -> None:
 
 def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> None:
     """Registry property status follows gate 1; the specification's `status` follows gate 3.
-    Each counts as approved only when state.json says so and the signed tag verifies now."""
-    want = "approved" if gate_approved(repo, task_dir, state, 1)[0] else "draft"
+
+    `approved` is written only after a positive verification of the signed tag, `draft` only when
+    state.json says the gate is not approved or verification refused it. When verification cannot
+    run here (no trusted key, no ssh-keygen, shallow history, tag not fetched), nothing is written."""
+    want = _synced_status(repo, task_dir, state, 1)
     reg = registry.load_registry(repo)
     mine = [p for p in reg.properties if p.task == task]
-    if not all(p.status == want for p in mine):
+    if want and not all(p.status == want for p in mine):
         for p in mine:
             p.status = want
         registry.save_registry(repo, reg)
-    spec = "approved" if gate_approved(repo, task_dir, state, 3)[0] else "draft"
-    _set_spec_meta(task_dir, status=spec)
+    spec = _synced_status(repo, task_dir, state, 3)
+    if spec:
+        _set_spec_meta(task_dir, status=spec)
+
+
+def _synced_status(repo: Path, task_dir: Path, state: st.TaskState, gate: int) -> str | None:
+    if state.steps[GATES[gate]].status is not st.Status.APPROVED:
+        return "draft"
+    verdict, _ = approval_check(repo, task_dir, state.task, gate)
+    return {OK: "approved", REFUSED: "draft"}.get(verdict)
 
 
 # --- approvals in use --------------------------------------------------------
@@ -688,17 +702,23 @@ def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> N
 # an approval opens something (a later step, the trace, `status: approved`), the gate's signed tag
 # over the current digest is verified again, through the same path `approve` uses.
 
-_VERIFIED: dict[tuple, str | None] = {}
+_VERIFIED: set[tuple] = set()
 
 
 def clear_cache() -> None:
     _VERIFIED.clear()
 
 
-def approval_problem(repo: Path, task_dir: Path, task: str, gate: int) -> str | None:
-    """None when the gate's signed tag over the files as they are now verifies; else why not.
+OK, REFUSED, UNVERIFIABLE = "ok", "refused", "unverifiable"
+UNVERIFIABLE_NOTE = ("cannot be verified here: {why}; this needs req2spec.trustedKey in this "
+                     "account's git config, ssh-keygen, full history and the gate tags (git fetch --tags)")
 
-    Cached per process by the digest, the tag object, HEAD and the signers file."""
+
+def approval_check(repo: Path, task_dir: Path, task: str, gate: int) -> tuple[str, str]:
+    """(OK, "") when the gate's signed tag over the files as they are now verifies; (REFUSED, why)
+    when verification ran and said no; (UNVERIFIABLE, why) when it could not run here.
+
+    Positive results are cached per process by digest, tag object, HEAD, signers file and trusted key."""
     try:
         digest = gate_digest(repo, task_dir, gate)
         name = tag_name(task, gate, digest)
@@ -709,13 +729,25 @@ def approval_problem(repo: Path, task_dir: Path, task: str, gate: int) -> str | 
         signers = hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else ""
         key = (str(repo), name, digest, ref, head, signers, _read_trusted_key(g))
         if key in _VERIFIED:
-            return _VERIFIED[key]
+            return OK, ""
         objs, allowed = _verify_signers(repo, g)
         _verify_tag(g, objs, name, gate, digest, allowed)
-        _VERIFIED[key] = None
+        _VERIFIED.add(key)
+        return OK, ""
+    except Unverifiable as e:
+        return UNVERIFIABLE, str(e)
+    except (ToolError, OSError) as e:
+        return UNVERIFIABLE, str(e) or type(e).__name__
+    except GateError as e:
+        return REFUSED, str(e)
+
+
+def approval_problem(repo: Path, task_dir: Path, task: str, gate: int) -> str | None:
+    """None when the gate verifies; else the reason, worded apart when it cannot be checked here."""
+    verdict, why = approval_check(repo, task_dir, task, gate)
+    if verdict == OK:
         return None
-    except (GateError, ToolError, OSError) as e:
-        return str(e) or type(e).__name__
+    return UNVERIFIABLE_NOTE.format(why=why) if verdict == UNVERIFIABLE else why
 
 
 def gate_approved(repo: Path, task_dir: Path, state: st.TaskState, gate: int) -> tuple[bool, str]:

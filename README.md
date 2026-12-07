@@ -239,7 +239,11 @@ step after a gate, `trace`, and the `status: approved` written to the registry a
 specification), the gatekeeper verifies the gate's signed tag over the current files again, the same
 way `approve` does. A `state.json` edited to say `approved` without a valid tag opens nothing:
 `start` is refused with `gate N not approved: <why>`, `trace` reports
-`TR-STALE <task>: gate N not approved: <why>`, and the statuses stay `draft`.
+`TR-STALE <task>: gate N not approved: <why>`, and the statuses stay `draft`. Only a positive
+verification writes `approved`, and only a definite refusal (bad signature, stale digest, an
+`approved` the state does not back) writes `draft`. Where verification cannot run (no trusted key
+in that account, no `ssh-keygen`, shallow or grafted history, gate tags not fetched) the committed
+statuses are left alone, and `start` and `trace` say `cannot be verified here` and what is missing.
 
 Every gatekeeper action goes to `journal.log`, including invalidations found on refresh
 (`"actor": "gatekeeper", "action": "invalidate"`, with the steps, the reason and the new
@@ -324,7 +328,10 @@ The second command is BMAD's own trace, installed by `bmad setup`. The example f
 req2spec's `trace` reads `tickets.toml` and the story files the way BMAD's `tickets.py` does. It
 fails with `TR-UNBOUND <id>` when no live story covers a property, `TR-NO-CONTEXT` when a binding
 story does not list the specification, and `TR-STALE` when the specification is not approved, a
-gate's signed tag no longer verifies, or a step went stale. It writes the binding table to
+gate's signed tag no longer verifies, or a step went stale. `trace` re-verifies the gate tags, so it
+needs the trusted key in that account's git config, `ssh-keygen`, full history and the gate tags
+(`git fetch --tags`); where one is missing it says `gate N cannot be verified here: <why>` instead
+of calling the approval stale. It writes the binding table to
 `story-binding.md`. BMAD's own `trace` must be clean too; until the specification is a companion, BMAD's `status` lists it under
 `unadopted_runs`.
 

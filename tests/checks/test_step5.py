@@ -153,3 +153,19 @@ def test_s5_assert_after_a_block_comment(task_repo):
     with (task_dir / "model" / "order.als").open("a", encoding="utf-8") as f:
         f.write("/* c */ assert Sneaky {}\n")
     assert _errors(task_repo) == ["S5-EXTRA-ASSERT Sneaky"]
+
+
+@pytest.mark.parametrize("rel", ["model/.x.als", "model/.hidden/y.als", "model/negative/.z.als"])
+def test_s5_hidden_model_file(task_repo, rel):
+    f = task_repo[1] / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("sig X {}\n")
+    r = check5(*task_repo[:2])
+    assert any(e.startswith("S5-HIDDEN") for e in r.errors), r.errors
+
+
+def test_s5_editor_litter_is_not_hidden_model(task_repo):
+    model = task_repo[1] / "model"
+    for name in (".DS_Store", ".order.als.swp", "order.als~"):
+        (model / name).write_text("junk")
+    assert check5(*task_repo[:2]).ok

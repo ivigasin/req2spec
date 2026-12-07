@@ -28,8 +28,13 @@ def _spec_bytes(task_dir: Path) -> bytes | None:
     return fm.join(meta, body).encode("utf-8")
 
 
-# editor and OS litter under model/: never part of the model (dotfiles, vim swap, emacs backup/lock)
-_JUNK_RE = re.compile(r"(^|/)\.|\.sw[a-p]$|~$|(^|/)#[^/]*#$")
+# editor and OS litter under model/ (.DS_Store, vim swap, emacs backup and lock files). Nothing else
+# is skipped: a hidden `.x.als` is still hashed (check 5 rejects it with S5-HIDDEN).
+_JUNK_RE = re.compile(r"(^|/)\.DS_Store$|\.sw[a-p]$|~$|(^|/)#[^/]*#$")
+
+
+def is_litter(rel: str) -> bool:
+    return not rel.endswith(".als") and bool(_JUNK_RE.search(rel))
 
 
 def _sources(repo: Path, task_dir: Path, recorded: list) -> list[str]:
@@ -67,7 +72,7 @@ def step_fingerprint(repo: Path, task_dir: Path, step: Step) -> str | None:
         elif out.endswith("/"):
             d = task_dir / out
             files = sorted(p for p in d.rglob("*")
-                           if p.is_file() and not _JUNK_RE.search(p.relative_to(d).as_posix())
+                           if p.is_file() and not is_litter(p.relative_to(d).as_posix())
                            ) if d.is_dir() else []
             if not files:
                 return None

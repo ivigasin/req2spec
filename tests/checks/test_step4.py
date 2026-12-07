@@ -195,3 +195,9 @@ def test_s4_facts_reject_tab_in_module_name(task_repo):
         mods[name + "\tx"] = mods.pop(name)
     _edit_b(task_repo[1], edit)
     assert any(e.startswith("S4-FACTS") for e in _errors(task_repo))
+
+
+def test_s4_facts_non_string_value_is_a_check_error():
+    from r2s import boundaries
+    with pytest.raises(boundaries.FactError):
+        boundaries.fact_rows("x", [(1, "a")])

@@ -662,7 +662,12 @@ lines. It does not stop:
   step), `trace` (all three gates) and the status sync (gates 1 and 3) re-verify the tag through the
   same code as `approve`, cached once per process; a failure reads `gate N not approved: <why>`
   (`TR-STALE … gate N not approved: …` in `trace`). So a `state.json` rewritten through an
-  interpreter claims an approval but opens nothing.
+  interpreter claims an approval but opens nothing. Verification that cannot run here (no trusted
+  key, no `ssh-keygen`, shallow or grafted history, tag not present locally; `errors.Unverifiable`
+  or a `ToolError`) is kept apart from a refusal: it never changes the committed registry or
+  specification status, and `start`/`trace` report `cannot be verified here: <why>` (still
+  `TR-STALE`, with that detail). A forged `approved` whose tag is simply absent therefore reads as
+  unverifiable, not refused; it still opens nothing and upgrades nothing.
 - **Settings outside the default locations.** With `CLAUDE_CONFIG_DIR` set, installed plugins live
   outside `.claude/plugins/`, so the self-protection rule does not cover them. A user can always
   disable the plugin; that is their decision, not the agent's.

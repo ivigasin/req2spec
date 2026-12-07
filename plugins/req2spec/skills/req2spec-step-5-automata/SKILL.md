@@ -71,7 +71,7 @@ run witness_INV_1 { eventually some o: Order | o.state = Paid } for 4 but 10 ste
 - The witness run shows the situation the property talks about is reachable, so the check is not vacuous. It must be satisfiable.
 - The negative model, `model/negative/<alloy name>.als`, is a copy of the model file that removes the guard (or the effect) the property depends on, keeps everything else, and keeps the property's own `check`. Step 6 requires that check to find a counterexample; a negative model that still passes means the property is empty.
 - Use Alloy 6 mutable state (`var` fields, `always`, `eventually`, primed fields) and the default scope `for 4 but 10 steps` on every command.
-- Check codes: `S5-NO-AUTOMATON`, `S5-TABLE`, `S5-FORBIDDEN`, `S5-NO-ASSERT`, `S5-DUP-ASSERT`, `S5-NO-CHECK`, `S5-NO-WITNESS`, `S5-NO-NEGATIVE`, `S5-EXTRA-ASSERT`. Check 5 is static; step 6 runs the models.
+- Check codes: `S5-NO-AUTOMATON`, `S5-TABLE`, `S5-FORBIDDEN`, `S5-NO-ASSERT`, `S5-DUP-ASSERT`, `S5-NO-CHECK`, `S5-NO-WITNESS`, `S5-NO-NEGATIVE`, `S5-EXTRA-ASSERT`, `S5-HIDDEN` (a file under `model/` whose name or folder starts with a dot; rename it, or delete it if it is not part of the model). Check 5 is static; step 6 runs the models.
 - Never edit state.json, journal.log, 00-requirements.md, 06-verification.md, the formal-spec file, story-binding.md or anything under the registry's facts folder. Never edit a PRD, a ticket, tickets.toml or a plan.
 
 ## Finish

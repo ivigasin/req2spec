@@ -119,10 +119,24 @@ def test_forged_gate_3_is_stale_for_trace_and_keeps_spec_draft(gated3):
     gated3.git.run("tag", "-d", tag_name(gated3.task, 3, d))
     _forge_approved(gated3.task_dir, 8)
     (f,) = trace(gated3.repo, gated3.task_dir)
-    assert f.code == "TR-STALE" and "gate 3 not approved" in f.detail
+    # no tag here: it cannot be told from "not fetched", so trace says it cannot verify, and the
+    # draft spec is not upgraded
+    assert f.code == "TR-STALE" and "gate 3 cannot be verified here" in f.detail
+    assert "no approval tag" in f.detail
     assert gated3.cli("status") == 0
     spec = paths.spec_path(gated3.task_dir)
     assert fm.split(spec.read_text())[0]["status"] == "draft"
+
+
+def test_forged_gate_3_with_bad_tag_is_refused(gated3):
+    shutil.copytree(SHOP / SHOP_CONTAINER / "tickets", gated3.container / "tickets")
+    d = gate_digest(gated3.repo, gated3.task_dir, 3)
+    name = tag_name(gated3.task, 3, d)
+    gated3.git.run("tag", "-d", name)
+    gated3.git.sign_tag(name, tag_message(3, d), key="stranger")
+    _forge_approved(gated3.task_dir, 8)
+    (f,) = trace(gated3.repo, gated3.task_dir)
+    assert f.code == "TR-STALE" and "gate 3 not approved: signature not valid" in f.detail
 
 
 def test_real_gate_3_marks_spec_approved(gated3):
@@ -162,3 +176,68 @@ def test_summary_gate_2_lists_changed_step_outputs(gated):
     s = summary(gated.repo, gated.task_dir, 2)
     changed = s.split("Changed since last approval:")[1].split("Sources:")[0]
     assert "step 4 boundaries" in changed and "step 3" not in changed
+
+
+# --- N2: verification that cannot run never downgrades ------------------------------------------
+
+def _spec_status(g):
+    return fm.split(paths.spec_path(g.task_dir).read_text())[0]["status"]
+
+
+def _reg_statuses(g):
+    return {p.status for p in registry.load_registry(g.repo).properties}
+
+
+def test_no_trusted_key_here_keeps_committed_approval(gated3):
+    """A teammate or CI account without req2spec.trustedKey: nothing is downgraded, and start and
+    trace say verification cannot run here."""
+    assert gated3.cli("approve", "3") == 0, gated3.cli.err
+    assert _spec_status(gated3) == "approved" and _reg_statuses(gated3) == {"approved"}
+    gated3.git.set_trusted_key(None)
+    assert gated3.cli("status") == 0
+    assert _spec_status(gated3) == "approved" and _reg_statuses(gated3) == {"approved"}
+    shutil.copytree(SHOP / SHOP_CONTAINER / "tickets", gated3.container / "tickets")
+    gate_mod.clear_cache()
+    (f,) = trace(gated3.repo, gated3.task_dir)
+    assert f.code == "TR-STALE" and "cannot be verified here" in f.detail
+    assert "no trusted key" in f.detail
+    assert gated3.cli("rollback", "6") == 0
+    assert gated3.cli("start", "6") == 1
+    assert "cannot be verified here" in gated3.cli.err and "no trusted key" in gated3.cli.err
+
+
+def test_missing_ssh_keygen_keeps_committed_approval(gated3, monkeypatch):
+    assert gated3.cli("approve", "3") == 0, gated3.cli.err
+    real = gate_mod._which
+    monkeypatch.setattr(gate_mod, "_which", lambda n: None if n == "ssh-keygen" else real(n))
+    assert gated3.cli("status") == 0
+    assert _spec_status(gated3) == "approved" and _reg_statuses(gated3) == {"approved"}
+
+
+def test_refused_signature_downgrades(gated3):
+    """A tag that is present and verified as bad (signed by a stranger) is a definite refusal."""
+    assert gated3.cli("approve", "3") == 0, gated3.cli.err
+    d = gate_digest(gated3.repo, gated3.task_dir, 3)
+    name = tag_name(gated3.task, 3, d)
+    gated3.git.run("tag", "-d", name)
+    gated3.git.sign_tag(name, tag_message(3, d), key="stranger")
+    assert gated3.cli("status") == 0
+    assert _spec_status(gated3) == "draft"
+
+
+# --- N1: hidden model files ------------------------------------------------------------------------
+
+def test_hidden_model_file_edit_reopens_step_5(gated3):
+    assert gated3.cli("rollback", "5") == 0
+    gated3.cli.write("model/.x.als", "sig X {}\n")
+    assert gated3.cli("check", "5") == 0, gated3.cli.err   # `passing` fake checks
+    gated3.cli.write("model/.x.als", "sig Y {}\n")
+    assert gated3.cli("status") == 0
+    assert load_state(gated3.task_dir).steps[5].status is Status.DRAFT
+
+
+# --- nits ------------------------------------------------------------------------------------------
+
+def test_tag_command_quotes_keygen_path():
+    cmd = gate_mod.tag_command("/opt/my tools/ssh-keygen", "req2spec/t/gate-1-abc", "gate=1 digest=x")
+    assert "gpg.ssh.program='/opt/my tools/ssh-keygen' tag -s" in cmd

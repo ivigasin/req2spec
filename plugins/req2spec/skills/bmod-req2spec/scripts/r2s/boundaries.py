@@ -27,6 +27,8 @@ def fact_rows(name: str, rows) -> str:
     out = []
     for row in rows:
         for v in row:
+            if not isinstance(v, str):
+                raise FactError(f"{name}: {v!r} is not text")
             if any(c in v for c in _FACT_BAD):
                 raise FactError(f"{name}: {v!r} holds a tab, newline or carriage return")
         out.append("\t".join(row) + "\n")

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from .. import documents, paths, registry
+from ..hashing import is_litter
 from . import CheckResult
 
 HEADER = ("From", "Command/Event", "Guard", "To")
@@ -74,6 +75,13 @@ def check5(repo: Path, task_dir: Path) -> CheckResult:
             errors.append(f"S5-TABLE {e}")
         if not _forbidden_ok(sections[e]):
             errors.append(f"S5-FORBIDDEN {e}")
+
+    model = task_dir / "model"
+    if model.is_dir():
+        for f in sorted(model.rglob("*")):
+            rel = f.relative_to(model).as_posix()
+            if f.is_file() and not is_litter(rel) and any(part.startswith(".") for part in rel.split("/")):
+                errors.append(f"S5-HIDDEN model/{rel}")
 
     props = sorted((p for p in registry.load_registry(repo).properties
                     if p.task == task and p.formal_lang == "alloy"), key=lambda p: p.id)
