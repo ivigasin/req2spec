@@ -463,6 +463,8 @@ Compared with `bmad-code-org/bmad-plugins` at `5fd5104` (`.claude-plugin/marketp
 
 ### What the guard denies
 
+> Historical (before 2026-12-07): gates are no longer signed; see docs/superpowers/specs/2026-12-07-bmad-style-gates-design.md.
+
 The guard is `plugins/req2spec/hooks/req2spec_guard.py`. It uses only the standard library and fails
 closed: unreadable input, a file tool call without a path, or an exception inside the guard is a deny.
 
@@ -635,6 +637,8 @@ that starts with `git status`, `git diff` or `git log`.
 
 ### Residual risk (for the README, task 15)
 
+> Historical (before 2026-12-07): gates are no longer signed; see docs/superpowers/specs/2026-12-07-bmad-style-gates-design.md.
+
 The guard is a speed bump against an agent in the same OS account, not a sandbox. The real control is
 the signed tag, checked against `allowed_signers` and anchored to `req2spec.trustedKey` in the
 account's git config. The guard only makes it hard for a cooperative but mistaken agent to cross those
@@ -685,6 +689,8 @@ lines. It does not stop:
   approve accept a tag that is not signed by an allowed key.
 
 ### Live verification (2026-12-07, Claude Code 2.1.337)
+
+> Historical (before 2026-12-07): gates are no longer signed; see docs/superpowers/specs/2026-12-07-bmad-style-gates-design.md.
 
 Everything ran under `/private/tmp/claude-501/r2s-live/`. Nothing in `~/.claude` changed:
 `grep -c req2spec ~/.claude/settings.json ~/.claude/plugins/known_marketplaces.json` gives `0` and `0`.
@@ -755,6 +761,8 @@ hook was what refused it.
 
 ## Gate approval: signatures and key validity
 
+> Historical (before 2026-12-07): gates are no longer signed; see docs/superpowers/specs/2026-12-07-bmad-style-gates-design.md.
+
 `req2spec approve` does not call `git verify-commit` or `git verify-tag`. It reads every commit, tree,
 blob and tag it trusts through `git cat-file --batch`, re-hashes them in Python (git does not
 re-hash loose objects on read), and runs the pinned `ssh-keygen -Y find-principals` / `-Y verify -n git`
@@ -773,6 +781,8 @@ key by removing its line in a commit signed by another listed key. A commit that
 after it was deleted must be signed by the trusted key itself.
 
 ## Worked example and end-to-end test (task 15)
+
+> Historical (before 2026-12-07): gates are no longer signed; see docs/superpowers/specs/2026-12-07-bmad-style-gates-design.md.
 
 ### The example
 

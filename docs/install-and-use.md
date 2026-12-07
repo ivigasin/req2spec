@@ -2,14 +2,14 @@
 
 This guide takes you from nothing installed to an approved formal specification for one epic. It
 covers the common path on macOS. The [README](../README.md) has the full reference: what every
-check does, how the gates are verified, and what the guard does and does not protect.
+check does, how an approval is kept, and what the guard does and does not protect.
 
 There are two roles:
 
-- **You, the architect.** You answer the gap questions, read each gate summary, and sign the gates.
-  Only you can approve a gate.
-- **The agent (Claude Code).** It writes the documents and runs the checks. It cannot approve
-  anything.
+- **You, the architect.** You answer the gap questions, read each gate summary, and
+  approve each gate in the chat.
+- **The agent (Claude Code).** It writes the documents and runs the checks. It records an
+  approval only after you give it.
 
 ## 1. Install the tools
 
@@ -19,8 +19,6 @@ There are two roles:
 | uv | runs the gatekeeper `req2spec.py` (Python 3.11+, deps fetched automatically) | `brew install uv` |
 | Java 17+ | runs Alloy | `brew install openjdk@21` |
 | Soufflé 2.5 | Datalog checks at steps 4 and 8 | `brew install souffle` |
-| git 2.34+ | SSH-signed gate tags | ships with Xcode tools, or `brew install git` |
-| OpenSSH 8.2+ | `ssh-keygen -Y sign/verify` | ships with macOS |
 
 `openjdk@21` is keg-only: follow the `brew info openjdk@21` hint to put `java` on your `PATH`,
 then check with `java -version`.
@@ -62,62 +60,16 @@ shasum -a 256 _bmad/req2spec/vendor/alloy.jar
 
 The environment variables `REQ2SPEC_ALLOY_JAR` and `REQ2SPEC_SOUFFLE` override both answers.
 
-## 3. Set up your signing key (once, by hand)
+## 3. Run req2spec on an epic
 
-Gates are approved with an SSH-signed git tag. Do this in your own terminal, not through the agent.
-
-**Create a dedicated key with a passphrase:**
-
-```sh
-ssh-keygen -t ed25519 -C "req2spec gate signing" -f ~/.ssh/req2spec_signing
-```
-
-Do not add it to `ssh-agent` while an agent session is running. As long as it needs the
-passphrase, nothing running as your user can sign with it.
-
-**Pin it as the trust root (once per machine):**
-
-```sh
-ssh-keygen -lf ~/.ssh/req2spec_signing.pub      # copy the SHA256:... part
-git config --global req2spec.trustedKey SHA256:...
-```
-
-**Turn on SSH signing in your global config:**
-
-```sh
-git config --global gpg.format ssh
-git config --global user.signingkey ~/.ssh/req2spec_signing
-```
-
-This makes SSH the signing format for all your repositories. If you sign commits elsewhere with GPG,
-set these two per repository you use for GPG instead. Never set `tag.gpgSign` or `commit.gpgSign`.
-
-## 4. Prepare the project (once per repository)
-
-The project must be a git repository with full history. Commit the list of people allowed to sign
-gates, in a commit signed by the key you just pinned:
-
-```sh
-mkdir -p .req2spec
-echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2spec/allowed_signers
-git add .req2spec/allowed_signers
-git commit -S -m "req2spec: allowed signers"
-```
-
-The name before the key (`architect`) is the principal that appears in approvals. Use plain ASCII
-with no spaces. Do not add `valid-before` to the line. To add a colleague later, append their line
-in a commit signed by a key already in the file.
-
-For convenience, define a shell function for the gatekeeper. Replace the container with your epic
-folder:
+The project must be a git repository. For convenience, define a shell function for the gatekeeper.
+Replace the container with your epic folder:
 
 ```sh
 r2s() { uv run _bmad/req2spec/scripts/req2spec.py --container out/<initiative>/tickets/<epic> "$@"; }
 ```
 
 Run it from the project root. Instead of `--container` you can export `REQ2SPEC_CONTAINER`.
-
-## 5. Run req2spec on an epic
 
 Start when John's PRD (and the epic PRD, if there is one) is settled. In Claude Code, say:
 
@@ -144,44 +96,21 @@ Between steps, say "next req2spec step". You can ask where things stand at any t
 r2s status
 ```
 
-## 6. Approve a gate
+## 4. Approve a gate
 
-At steps 3, 4 and 8 the agent stops and asks you to approve. In your own terminal:
+At steps 3, 4 and 8 the agent shows you the gate summary: what changed since the last approval,
+new assumptions, each irreversible property next to a plain-language paraphrase, and requirements
+that were not formalized. Then it asks "Approve gate N?". Answer "Approve", or say what to change:
+the agent makes the change, runs the checks, and asks again.
 
-**1. Read the summary.** It lists what changed since the last approval, new assumptions, each
-irreversible property next to a plain-language paraphrase, and requirements that were not
-formalized:
+When you approve, the agent records it (`approve N --said "<your reply>"`). Gates 1, 2 and 3 work
+the same way. After gate 3 the specification's frontmatter says `status: final`.
 
-```sh
-r2s summary 1
-```
+The approval holds until a file it covered changes (a PRD edit, a property, a model file). Then that
+step and every later one fall back to draft and the gate is asked again. To reopen a step on
+purpose, run `r2s rollback <step>`.
 
-**2. Check that your signing settings come from your global config**, not the repository:
-
-```sh
-git config --show-origin --get-regexp '^(gpg|user\.signingkey|core\.hookspath|tag\.gpgsign)'
-```
-
-Every line should name your `~/.gitconfig`. A line from `.git/config` that you did not add is a
-reason to stop.
-
-**3. Sign.** Copy the `git -c gpg.format=ssh ... tag -s ...` line that `summary` printed at the
-end, run it, and enter your passphrase.
-
-**4. Approve:**
-
-```sh
-r2s approve 1      # prints: approved by architect
-```
-
-Then tell the agent to continue. Gates 2 and 3 work the same way with `summary 2` / `approve 2` and
-`summary 3` / `approve 3`. After gate 3 the specification's frontmatter says `status: approved`.
-
-If anything a gate covers changes later (a PRD edit, a property, a model file), that step and every
-later one fall back to draft and the gate must be approved again. To redo a step deliberately, run
-`r2s rollback <step>`.
-
-## 7. Stories and trace
+## 5. Stories and trace
 
 After gate 3, Sofia (`bmad-agent-po`) slices the stories. She lists the specification in the epic's
 `companions:` and in each story's `context:`. Then check that every property is carried by a live
@@ -197,17 +126,15 @@ failures:
 
 - `TR-UNBOUND <id>`: no live story covers the property.
 - `TR-NO-CONTEXT`: a story covers a property but does not list the specification.
-- `TR-STALE`: the specification is not approved, or something changed after a gate.
+- `TR-STALE`: the specification is not final, a gate is not approved, or something changed after a
+  gate.
 
-In CI or on another machine, `trace` needs your trusted key in that account's git config,
-`ssh-keygen`, full history and the gate tags (`git fetch --tags`). Without them it reports
-`cannot be verified here` instead of passing.
+`trace` needs no keys or tags, so it works in CI and on a teammate's machine.
 
-## 8. Try it first on the worked example
+## 6. Try it first on the worked example
 
 `examples/order-payment/` is a complete BMAD project with every file already written, so you can
-walk the gates without an agent. Do the signing setup in section 3 first, then clone the repository
-and fetch the Alloy jar into it:
+walk the gates without an agent. Clone the repository and fetch the Alloy jar into it:
 
 ```sh
 git clone https://github.com/ivigasin/req2spec ~/req2spec
@@ -219,8 +146,7 @@ Then, in a scratch folder:
 ```sh
 mkdir /tmp/order-payment && cd /tmp/order-payment && git init -q
 cp -R ~/req2spec/examples/order-payment/. .
-mkdir .req2spec && echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2spec/allowed_signers
-git add -A && git commit -S -m "worked example"
+git add -A && git commit -m "worked example"
 
 export REQ2SPEC_ALLOY_JAR=~/req2spec/vendor/alloy.jar
 r2s() { uv run ~/req2spec/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py \
@@ -231,17 +157,17 @@ r2s start 0 && r2s intake && r2s check 0
 r2s start 1 && r2s check 1
 r2s start 2 && r2s check 2
 r2s start 3 && r2s check 3
-r2s summary 1        # then run the `git -c ... tag -s` line it prints
-r2s approve 1        # approved by architect
+r2s summary 1        # read it
+r2s approve 1 --said Approve      # approved gate 1 (digest ...)
 r2s start 4 && r2s check 4
-r2s summary 2        # then the tag line it prints
-r2s approve 2
+r2s summary 2
+r2s approve 2 --said Approve
 r2s start 5 && r2s check 5
 r2s start 6 && r2s check 6     # runs Alloy and Z3
 r2s start 7 && r2s check 7
 r2s start 8 && r2s assemble && r2s check 8
-r2s summary 3        # then the tag line it prints
-r2s approve 3
+r2s summary 3
+r2s approve 3 --said Approve
 r2s trace            # trace clean: 5 properties, 2 stories
 ```
 
@@ -260,16 +186,14 @@ To see the pipeline react, add a requirement to the epic PRD and run `r2s status
 | `rollback N` | reopens step N as draft; every later step goes back to not started |
 | `intake` | step 0: writes `00-requirements.md` from the PRD tree |
 | `assemble` | step 8: writes the specification |
-| `summary G` | what gate G covers, and the exact tag command to sign |
-| `approve G` | verifies your signed tag and approves gate G |
+| `summary G` | what gate G covers; the agent presents it and asks you to approve |
+| `approve G --said "<reply>"` | records your approval of gate G: digest, your git `user.name`, time and your words |
 | `trace [--json]` | checks that live stories carry every property |
 
 ## Troubleshooting
 
 | Message | Cause and fix |
 |---|---|
-| `Trusted key: not set` in `summary` | `req2spec.trustedKey` is not in `~/.gitconfig` of your account. Set it with `git config --global`, and check that `GIT_CONFIG_GLOBAL` or `XDG_CONFIG_HOME` is not redirecting it. |
-| `gate N not approved: ...` on `start` | sign and approve the gate, or approve it again if something changed since. |
-| `cannot be verified here` | missing trusted key, `ssh-keygen`, full history or gate tags in this environment. Run `git fetch --tags`, or `git fetch --unshallow` in CI. |
-| `req2spec: ...` refusal in Claude Code | the guard hook blocked the agent from approving, signing, or writing a file only the gatekeeper writes. This is intended. |
+| `gate N not approved: ...` on `start` or `trace` | `step <n> is <status>`: that step is not finished yet, so finish it. `no approval record`: gate N was never approved, so approve it. `files changed since approval`: a file the gate covered changed, so check the step again and approve it again. |
+| `req2spec: ...` refusal in Claude Code | the guard hook blocked the agent from writing a file only the gatekeeper writes, or from switching itself off. This is intended. |
 | Alloy or Soufflé not found | set `REQ2SPEC_ALLOY_JAR` / `REQ2SPEC_SOUFFLE`, or rerun `bmad setup req2spec`. |
