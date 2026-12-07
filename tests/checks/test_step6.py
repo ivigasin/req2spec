@@ -37,6 +37,16 @@ def test_step6_valid_writes_log(task_repo):
     assert "{" not in log
 
 
+def test_step6_tool_error_leaves_no_stale_log(task_repo, monkeypatch):
+    repo, task_dir, _ = task_repo
+    assert check6(repo, task_dir).ok
+    assert (task_dir / "06-verification.md").is_file()
+    monkeypatch.setenv("REQ2SPEC_ALLOY_JAR", "/nonexistent.jar")
+    with pytest.raises(ToolError):
+        check6(repo, task_dir)
+    assert not (task_dir / "06-verification.md").exists()
+
+
 def test_step6_log_is_deterministic(task_repo):
     repo, task_dir, _ = task_repo
     check6(repo, task_dir)

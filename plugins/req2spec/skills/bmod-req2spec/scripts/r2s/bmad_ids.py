@@ -229,21 +229,22 @@ def collect(repo: Path, container: Path) -> tuple[list[Declared], list[str]]:
     Identical text is one item. A later occurrence with other text is a conflict line
     `{id}: {first path} | {path}` (the same path twice within one file) when both occurrences
     are in Requirements, Invariants or Constraints; when either is in a capability section the
-    first occurrence wins silently."""
-    first: dict[str, tuple[Declared, bool]] = {}
+    first occurrence wins silently. Strict occurrences are compared with the first strict one, so
+    a nearer capability row never hides a disagreement between two strict declarations."""
+    first: dict[str, Declared] = {}
+    first_strict: dict[str, Declared] = {}
     conflicts: dict[str, list[str]] = {}
     for src in discover_sources(repo, container):
         where = paths.rel(repo, src)
         for item_id, text, sec in _declared(_read(src)):
-            loose = sec in CAPABILITY_SECTIONS
-            prior = first.get(item_id)
-            if prior is None:
-                first[item_id] = (Declared(item_id, text, where), loose)
+            here = Declared(item_id, text, where)
+            first.setdefault(item_id, here)
+            if sec in CAPABILITY_SECTIONS:
                 continue
-            seen, seen_loose = prior
-            if seen.text != text and not (loose or seen_loose):
+            seen = first_strict.setdefault(item_id, here)
+            if seen is not here and seen.text != text:
                 line = f"{item_id}: {seen.path} | {where}"
                 if line not in conflicts.setdefault(item_id, []):
                     conflicts[item_id].append(line)
-    items = [d for i, (d, _) in first.items() if i not in conflicts]
+    items = [d for i, d in first.items() if i not in conflicts]
     return items, [line for lines in conflicts.values() for line in lines]

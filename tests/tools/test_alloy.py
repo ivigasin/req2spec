@@ -26,6 +26,20 @@ def test_missing_jar_raises_tool_error(monkeypatch):
         run_alloy(FIX / "clean.als")
 
 
+def test_java_not_executable_is_tool_error(tmp_path, monkeypatch):
+    """A `java` on PATH that cannot be executed (PermissionError) is a ToolError, not a crash."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "java").write_text("not a program")
+    (bindir / "java").chmod(0o644)
+    jar = tmp_path / "alloy.jar"
+    jar.write_text("x")
+    monkeypatch.setenv("REQ2SPEC_ALLOY_JAR", str(jar))
+    monkeypatch.setattr("r2s.tools.alloy.JAVA", str(bindir / "java"))
+    with pytest.raises(ToolError, match="Alloy"):
+        run_alloy(FIX / "clean.als")
+
+
 def test_syntax_error_raises_tool_error(tmp_path):
     bad = tmp_path / "bad.als"
     bad.write_text("sig {")

@@ -56,6 +56,13 @@ def test_assemble_keeps_created(task_repo):
     assert meta["created"] == "2020-01-02"
 
 
+def test_assemble_over_bad_frontmatter_starts_over(task_repo):
+    p = assemble(*task_repo[:2])
+    p.write_text("---\ncreated: [unclosed\n---\nbody\n")
+    meta, _ = fm.split(assemble(*task_repo[:2]).read_text())
+    assert meta["created"] == date.today().isoformat()
+
+
 def test_scope_part_is_verbatim(task_repo):
     part = (task_repo[1] / "spec-parts" / "01-scope.md").read_text().strip()
     text = render(*task_repo[:2])

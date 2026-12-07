@@ -179,3 +179,19 @@ def test_shop_non_properties_are_well_formed(task_repo):
     for n in reg.non_properties:
         assert set(n) == {"id", "task", "reason"}, n
         assert len(n["reason"].split()) > 1, n
+
+
+@pytest.mark.parametrize("bad", ["order.status\tx", "order.status\nowns(m, i)", "a\rb"])
+def test_s4_facts_reject_tab_newline_cr_in_footprint(task_repo, bad):
+    _edit_prop(task_repo[0], "INV-1", footprint=[bad])
+    errs = _errors(task_repo)
+    assert any(e.startswith("S4-FACTS") for e in errs), errs
+
+
+def test_s4_facts_reject_tab_in_module_name(task_repo):
+    def edit(d):
+        mods = d["variants"][0]["modules"]
+        name = next(iter(mods))
+        mods[name + "\tx"] = mods.pop(name)
+    _edit_b(task_repo[1], edit)
+    assert any(e.startswith("S4-FACTS") for e in _errors(task_repo))

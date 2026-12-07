@@ -127,3 +127,9 @@ def test_s8_formula_in_main(task_repo):
     f = next(x.formal for x in registry.load_registry(task_repo[0]).properties if x.id == "INV-1")
     p.write_text(fm.join(meta, body.replace("## 4. State machines", f"{f}\n\n## 4. State machines")))
     assert "S8-FORMULA-IN-MAIN INV-1" in check8(*task_repo[:2]).errors
+
+
+@pytest.mark.tool
+def test_s8_facts_reject_tab_in_source(task_repo):
+    set_prop(task_repo, "INV-1", sources=["INV-1\tREQ-99"])
+    assert "S8-FACTS" in codes(check8(*task_repo[:2]))

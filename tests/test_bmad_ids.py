@@ -154,6 +154,25 @@ def test_capability_rows_nearest_wins_without_conflict(shop):
     assert (cap.path, cap.text) == (EPIC, "Order payment for one order")
 
 
+def test_nearer_capability_row_does_not_hide_strict_conflict(shop):
+    """The epic names INV-9 in a capability row; the initiative and the shop PRD declare INV-9 as
+    invariants with different text. That strict-vs-strict disagreement is still a conflict."""
+    repo, c = shop
+    own = c / "epic-order-payment.md"
+    own.write_text(own.read_text().replace(
+        "## Requirements\n", "## Capabilities\n\n| ID | Capability |\n| --- | --- |\n"
+                             "| INV-9 | Refunds |\n\n## Requirements\n"))
+    ini = repo / "out/initiative-shop/initiative-shop.md"
+    ini.write_text(ini.read_text().replace(
+        "## Invariants\n", "## Invariants\n\n- **INV-9 — Refund:** A refund never exceeds the charge.\n"))
+    prd = repo / "out/initiative-shop/prd-shop/prd-shop.md"
+    prd.write_text(prd.read_text().replace(
+        "## Invariants\n", "## Invariants\n\n- **INV-9 — Refund:** A refund is issued within a day.\n"))
+    items, conflicts = collect(repo, c)
+    assert "INV-9" not in [d.id for d in items]
+    assert conflicts == ["INV-9: out/initiative-shop/initiative-shop.md | out/initiative-shop/prd-shop/prd-shop.md"]
+
+
 def test_same_file_strict_sections_conflict(shop):
     repo, c = shop
     own = c / "epic-order-payment.md"

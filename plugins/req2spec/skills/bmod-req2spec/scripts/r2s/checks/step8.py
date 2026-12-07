@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import assemble, fm, paths, registry
+from .. import assemble, boundaries, fm, paths, registry
 from ..tools.souffle import run_souffle
 from . import CheckResult
 
@@ -32,6 +32,8 @@ def check8(repo: Path, task_dir: Path) -> CheckResult:
         expected = assemble.render(repo, task_dir)
     except assemble.MissingPart as e:
         return CheckResult(False, (str(e),))
+    except boundaries.FactError as e:
+        return CheckResult(False, (f"S8-FACTS {e}",))
     errors: list[str] = []
     props = sorted((p for p in registry.load_registry(repo).properties if p.task == task),
                    key=lambda p: p.id)
@@ -53,7 +55,11 @@ def check8(repo: Path, task_dir: Path) -> CheckResult:
             main = body.split(APPENDIX_A)[0]
             errors += [f"S8-FORMULA-IN-MAIN {p.id}" for p in props if p.formal and p.formal in main]
 
-    out = run_souffle(PROGRAM, assemble.write_trace_facts(repo, task_dir))
+    try:
+        facts = assemble.write_trace_facts(repo, task_dir)
+    except boundaries.FactError as e:
+        return CheckResult(False, (*errors, f"S8-FACTS {e}"))
+    out = run_souffle(PROGRAM, facts)
     for rel, code in (("untraced_source", "S8-UNTRACED"), ("unowned_property", "S8-UNOWNED"),
                       ("unenforced_property", "S8-UNENFORCED")):
         errors += [f"{code} {r[0]}" for r in sorted(out.get(rel, []))]

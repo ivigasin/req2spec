@@ -13,6 +13,7 @@ from typing import Literal
 from r2s.errors import ToolError
 
 TIMEOUT_S = 120
+JAVA = "java"
 
 
 @dataclass(frozen=True)
@@ -52,11 +53,13 @@ def run_alloy(model: Path) -> list[AlloyCommand]:
     model = Path(model).resolve()
     with tempfile.TemporaryDirectory(prefix="req2spec-alloy-") as tmp:
         out = Path(tmp) / "out"
-        cmd = ["java", "-jar", str(jar), "exec", "-q", "-f", "-c", "*", "-o", str(out), str(model)]
+        cmd = [JAVA, "-jar", str(jar), "exec", "-q", "-f", "-c", "*", "-o", str(out), str(model)]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=tmp)
         except FileNotFoundError:
             raise ToolError("Alloy needs Java on PATH (`java` not found)") from None
+        except OSError as e:  # PermissionError, ENOEXEC, ...
+            raise ToolError(f"Alloy: cannot run `{JAVA}`: {e}") from None
         except subprocess.TimeoutExpired:
             raise ToolError(f"Alloy timed out after {TIMEOUT_S}s on {model.name}") from None
         if proc.returncode != 0:

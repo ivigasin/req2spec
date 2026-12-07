@@ -219,7 +219,10 @@ def assemble(repo: Path, task_dir: Path) -> Path:
     today = date.today().isoformat()
     created = today
     if f.is_file():
-        old = fm.split(f.read_text(encoding="utf-8"))[0].get("created")
+        try:
+            old = fm.split(f.read_text(encoding="utf-8"))[0].get("created")
+        except ValueError:
+            old = None  # unparsable frontmatter: start over
         created = str(old) if old else today
     meta = {"title": f"Formal specification: {task}", "template": "formal-spec", "status": "draft",
             "sources": requirement_sources(task_dir), "created": created, "updated": today}
@@ -249,6 +252,7 @@ def write_trace_facts(repo: Path, task_dir: Path) -> Path:
         "owned": [(p.id,) for p in props if p.owner_module],
         "enforced": [(p.id,) for p in props if p.enforced_by],
     }
-    for name, rows in rels.items():
-        (d / f"{name}.facts").write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+    texts = {name: boundaries.fact_rows(name, rows) for name, rows in rels.items()}  # FactError
+    for name, text in texts.items():
+        (d / f"{name}.facts").write_text(text, encoding="utf-8")
     return d

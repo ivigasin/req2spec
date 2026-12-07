@@ -30,6 +30,8 @@ def _cell(s: str) -> str:
 
 def check6(repo: Path, task_dir: Path) -> CheckResult:
     task = paths.task_name(task_dir.parent)
+    # a ToolError below must not leave the previous run's log looking current
+    (task_dir / "06-verification.md").unlink(missing_ok=True)
     props = sorted((p for p in registry.load_registry(repo).properties if p.task == task),
                    key=lambda p: p.id)
     by_name = {registry.alloy_name(p.id): p for p in props if p.formal_lang == "alloy"}

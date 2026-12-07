@@ -55,7 +55,10 @@ def check4(repo: Path, task_dir: Path) -> CheckResult:
     results: dict[str, boundaries.CrossResult] = {}
     info: list[str] = []
     for v in b.variants:
-        res = boundaries.crosscutting(repo, task, v)
+        try:
+            res = boundaries.crosscutting(repo, task, v)
+        except boundaries.FactError as e:
+            return CheckResult(False, (*errors, f"S4-FACTS {e}"))
         results[v.name] = res
         errors += [f"S4-UNOWNED {v.name} {pid} {item}" for pid, item in sorted(res.unowned)]
         errors += [f"S4-MULTI-OWNED {v.name} {item}" for item in sorted(res.multi_owned)]
