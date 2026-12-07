@@ -88,7 +88,7 @@ def test_properties_table_per_module(task_repo):
     sec = render(*task_repo[:2]).split("## 5. Properties by module")[1].split("## 6. Cross-cutting")[0]
     assert "| Property | Statement | Enforced by | Checks | Source |" in sec
     row = [l for l in sec.splitlines() if l.startswith("| INV-1 |")]
-    assert len(row) == 1 and "storage_constraint" in row[0] and "L4: Alloy assert INV_1 checked over concurrent pay steps" in row[0]
+    assert len(row) == 1 and "storage_constraint" in row[0] and "L4: Alloy check INV_1 for 4 but 10 steps (model/order.als)" in row[0]
     assert "INV-1, A-001, A-003" in row[0]
 
 

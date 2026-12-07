@@ -50,24 +50,23 @@ properties:
   status: draft
 - id: E01-REQ-04
   task: epic-order-payment
-  statement: A cancelled order holds no charge; cancelling a paid order refunds it.
-  kind: ordering
-  formal: 'assert E01_REQ_04 { always (all o: Order | (o.state in Open + Paid and o.state'' = Cancelled) implies no o.charges'') }'
+  statement: When an order is cancelled, it is marked cancelled and holds no charge, any charge
+    taken being refunded.
+  kind: obligation
+  formal: 'assert E01_REQ_04 { always (all o: Order | o in CancelledNow implies (o.state = Cancelled and no o.charges)) }'
   formal_lang: alloy
   sources:
   - E01-REQ-04
-  - E01-REQ-05
-  - A-002
-  - A-008
-  - A-009
   - A-010
   irreversible: false
   concurrent: false
   paraphrase: null
-  violating_scenario: Dana cancels a paid order; the order is cancelled and no refund is made.
+  violating_scenario: Dana cancels a paid order; the order is marked cancelled and the charge is
+    never refunded.
   violating_scenario_smt: null
   footprint:
   - order.status
+  - payment.charge
   - payment.refund
   owner_module: orders
   enforced_by: transition
@@ -76,7 +75,7 @@ properties:
   - L2
   - L3
   checks:
-  - 'L1: example-based test: cancel an open order (cancelled, no refund) and a paid order (cancelled, one refund of the total)'
+  - 'L1: example-based test: cancel an open order (cancelled, no refund) and a paid order (cancelled, one refund of the charge)'
   - 'L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with charges minus refunds equal to zero'
   - 'L3: runtime observer over the order and payment journals flags a paid order cancelled more than 15 minutes ago with no OrderRefunded event (the saga''s stuck-step alarm)'
   status: draft
@@ -92,7 +91,6 @@ properties:
   - E01-REQ-02
   - A-001
   - A-003
-  - A-004
   irreversible: true
   concurrent: true
   paraphrase: At every point in time, each order must have at most one charge associated with it.
@@ -110,7 +108,7 @@ properties:
   checks:
   - 'L2: property-based test: for any interleaving of 1 to 20 pay requests on one order from any number of clients, the payment journal holds at most one charge for the order'
   - 'L3: runtime observer over the payment journal flags any order with a second charge, including charges written by the reconciliation job'
-  - 'L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als)'
+  - 'L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint'
   status: draft
 - id: INV-2
   task: epic-order-payment
@@ -141,18 +139,37 @@ properties:
   - 'L2: property-based test: for any order total from 0.01 to 100000.00 and any requested amount, the provider is called only when the amount is between zero and the total'
   status: draft
 non_properties:
+- id: A-002
+  task: epic-order-payment
+  reason: the model has no pending charge, a charge is taken in one step; the rule that a pending
+    charge blocks cancelling belongs to the provider integration in the architecture
+- id: A-004
+  task: epic-order-payment
+  reason: reconciliation within one hour is an operational duty with a time bound, outside the
+    state model; that it never charges again is INV-1
 - id: A-006
   task: epic-order-payment
   reason: anyone may pay for an order; there is no restriction to formalize
 - id: A-007
   task: epic-order-payment
   reason: open orders have no payment deadline in this epic; nothing to formalize
+- id: A-008
+  task: epic-order-payment
+  reason: support has no action in this epic's model; money goes back only through the refund of
+    E01-REQ-04
+- id: A-009
+  task: epic-order-payment
+  reason: held by the Order state machine, where Cancelled has no outgoing row (05-automata.md); no
+    property of its own
 - id: A-011
   task: epic-order-payment
   reason: who may cancel is authorization, outside the formal model
 - id: CAP-1
   task: epic-order-payment
   reason: a capability label; its behaviour is stated by the requirements
+- id: E01-REQ-05
+  task: epic-order-payment
+  reason: a receipt sent to the customer, not order or payment state
 - id: E01-REQ-06
   task: epic-order-payment
   reason: telemetry for OKR-1, not domain behaviour

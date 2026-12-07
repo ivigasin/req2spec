@@ -1,5 +1,10 @@
 """End to end: the worked example in examples/order-payment through all nine steps and three gates,
-with the real tools (Alloy, Souffle, Z3) and real SSH-signed tags, then the story trace."""
+with the real tools (Alloy, Souffle, Z3) and real SSH-signed tags, then the story trace.
+
+The walk runs once per module, in a signed repo with a fake account home; each test gets its own
+copy of the walked project."""
+import contextlib
+import io
 import json
 import re
 import shutil
@@ -26,24 +31,22 @@ def copy_example(root: Path) -> None:
     shutil.copytree(EXAMPLE, root, dirs_exist_ok=True)
 
 
-@pytest.fixture
-def pipeline(tmp_path, monkeypatch, capsys):
-    """A signed git repo holding a copy of the example; `run(*argv)` runs the CLI on its epic."""
-    git = gitutil.make_repo(tmp_path, monkeypatch)    # trusted key in a fake account home
-    copy_example(git.root)
-    git.commit_all("example")
+class Runner:
+    """Runs the CLI on the example's epic in one project root; keeps the last exit's output."""
 
-    def run(*argv):
-        capsys.readouterr()
-        code = main(["--project-root", str(git.root), "--container", C, *argv])
-        run.out, run.err = capsys.readouterr()
+    def __init__(self, root: Path):
+        self.root, self.task_dir = root, root / C / "formal-spec-order-payment"
+        self.out = self.err = ""
+
+    def __call__(self, *argv: str) -> int:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["--project-root", str(self.root), "--container", C, *argv])
+        self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
-    run.git, run.root, run.task_dir = git, git.root, git.root / C / "formal-spec-order-payment"
-    return run
 
-
-def walk_all_gates(run) -> None:
+def walk_all_gates(run: Runner, git) -> None:
     """init, then steps 0-8 with intake and assemble, approving each gate through a signed tag."""
     assert run("init") == 0, run.err                  # the example ships without state.json
     for n in range(9):
@@ -59,29 +62,53 @@ def walk_all_gates(run) -> None:
                 assert run("start", str(n + 1)) == 1   # blocked by the gate
                 assert f"gate {gate} not approved" in run.err
             d = gate_digest(run.root, run.task_dir, gate)
-            run.git.sign_tag(tag_name(TASK, gate, d), tag_message(gate, d))
+            name, msg = tag_name(TASK, gate, d), tag_message(gate, d)
+            assert run("summary", str(gate)) == 0, run.err
+            assert f'git tag -s {name} -m "{msg}"' in run.out.splitlines()   # what the architect types
+            git.sign_tag(name, msg)
             assert run("approve", str(gate)) == 0, run.err
             assert run.out.strip() == "approved by architect"
 
 
-def test_full_pipeline(pipeline):
-    run = pipeline
-    walk_all_gates(run)
+@pytest.fixture(scope="module")
+def walked(tmp_path_factory):
+    """The example walked through every gate once; yields (project root, git home)."""
+    base = tmp_path_factory.mktemp("e2e")
+    with pytest.MonkeyPatch.context() as mp:
+        git = gitutil.make_repo(base, mp)          # trusted key in a fake account home
+        copy_example(git.root)
+        git.commit_all("example")
+        walk_all_gates(Runner(git.root), git)
+        yield git.root, git.home
+
+
+@pytest.fixture
+def run(walked, tmp_path, monkeypatch):
+    """A fresh copy of the walked project (git history and tags included)."""
+    root, home = walked
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home.parent / "gitconfig-global"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setattr("r2s.gate._account_home", lambda: home)
+    copy = tmp_path / "proj"
+    shutil.copytree(root, copy, symlinks=True)
+    return Runner(copy)
+
+
+def test_full_pipeline(run):
     state = load_state(run.task_dir)
     assert state.steps[8].status is Status.APPROVED
     assert [state.steps[n].status for n in (3, 4)] == [Status.APPROVED, Status.APPROVED]
     meta, body = fm.split((run.task_dir / "formal-spec-order-payment.md").read_text())
     assert meta["status"] == "approved" and all(h in body for h in SPEC_HEADINGS)
+    assert not (run.task_dir / "story-binding.md").exists()
     assert run("trace") == 0, run.out
     assert run.out.strip() == "trace clean: 5 properties, 2 stories"
     assert (run.task_dir / "story-binding.md").exists()
 
 
-def test_example_shows_what_the_brief_promises(pipeline):
+def test_example_shows_what_the_brief_promises(run):
     """The example's content: properties, variants, stories (task 15, step 3)."""
     import yaml
-    run = pipeline
-    walk_all_gates(run)
     reg = yaml.safe_load((run.root / "out" / "req2spec-registry" / "properties.yaml").read_text())
     props = {p["id"]: p for p in reg["properties"] if p["task"] == TASK}
     assert sorted(props) == ["E01-REQ-03.1", "E01-REQ-03.2", "E01-REQ-04", "INV-1", "INV-2"]
@@ -100,9 +127,7 @@ def test_example_shows_what_the_brief_promises(pipeline):
     assert "| INV-1 | An order is charged at most once. | 1 |" in binding
 
 
-def test_prd_edit_reopens_everything(pipeline):
-    run = pipeline
-    walk_all_gates(run)
+def test_prd_edit_reopens_everything(run):
     prd = run.root / C / "prd-epic-order-payment" / "prd-epic-order-payment.md"
     text = prd.read_text()
     new = ("- **E01-REQ-07 — Receipt:** WHEN an order is paid, the order service shall send the "
@@ -119,9 +144,7 @@ def test_prd_edit_reopens_everything(pipeline):
     assert run.out.startswith("TR-STALE"), run.out
 
 
-def test_unbound_invariant_fails_trace(pipeline):
-    run = pipeline
-    walk_all_gates(run)
+def test_unbound_invariant_fails_trace(run):
     toml = run.root / C / "tickets" / "tickets.toml"
     text = toml.read_text()
     edited = re.sub(r'^invariants = \[[^\]]*\]$',

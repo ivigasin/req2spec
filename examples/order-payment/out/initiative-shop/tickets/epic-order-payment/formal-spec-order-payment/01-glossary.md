@@ -5,12 +5,12 @@
 - **OrderPaid** (E01-REQ-01): the payment service charged the order total.
 - **ChargeDeclined** (E01-REQ-03): the payment provider refused a charge for the order.
 - **OrderCancelled** (E01-REQ-04): the order service marked the order cancelled.
-- **OrderRefunded** (E01-REQ-05): the payment service paid the order total back to the customer.
+- **OrderRefunded** (E01-REQ-04): the payment service paid the charge back to the customer.
 
 ## Commands
 
 - **PayOrder** (E01-REQ-01, E01-REQ-02, E01-REQ-03, INV-1, INV-2): a customer submits payment for an order.
-- **CancelOrder** (E01-REQ-04, E01-REQ-05): a customer cancels an order.
+- **CancelOrder** (E01-REQ-04): a customer cancels an order.
 
 ## Entities
 
@@ -23,7 +23,7 @@
 
 ## Values
 
-- **OrderTotal** (E01-REQ-01, E01-REQ-05, INV-2): the amount charged for an order, fixed before payment.
+- **OrderTotal** (E01-REQ-01, INV-2): the amount charged for an order, fixed before payment.
 
 ## Irreversible actions
 
@@ -31,5 +31,6 @@
 
 ## Not domain statements
 
+- E01-REQ-05: a receipt sent to the customer, not order or payment state.
 - E01-REQ-06: telemetry for OKR-1, not domain behaviour.
 - CAP-1: a capability label; its behaviour is stated by E01-REQ-01 to E01-REQ-05.

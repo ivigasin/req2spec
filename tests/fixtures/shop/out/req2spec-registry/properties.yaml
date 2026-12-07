@@ -95,7 +95,7 @@ properties:
   checks:
   - 'L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored'
   - 'L3: runtime observer over the payment journal flags any order with a second charge'
-  - 'L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als)'
+  - 'L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint'
 - id: INV-2
   task: epic-order-payment
   statement: A cancelled order is never charged.

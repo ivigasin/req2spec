@@ -15,8 +15,8 @@ risk: medium
 
 ## Description
 
-A customer cancels an open order, or a paid one and is refunded the order total.
+A customer cancels an open order, or a paid one and is refunded the charge with a receipt by email.
 
 ## Verification
 
-- Verify: Cancel an open order, cancel a paid order: both cancelled, the paid one refunded once.
+- Verify: Cancel an open order, cancel a paid order: both cancelled, the paid one refunded once and a receipt sent.

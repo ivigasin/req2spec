@@ -5,7 +5,8 @@
 Orders owns the order status, the order total, the charge and the declined-charge event: taking
 the money and marking the order paid happen in one transaction. Payments owns refunds, which go
 through the provider's refund API on their own schedule. Cancelling a paid order changes the order
-status in Orders and needs a refund from Payments, so E01-REQ-04 is cross-cutting.
+status and the charge in Orders and needs a refund from Payments, so E01-REQ-04 is
+cross-cutting.
 
 ## Variant B
 

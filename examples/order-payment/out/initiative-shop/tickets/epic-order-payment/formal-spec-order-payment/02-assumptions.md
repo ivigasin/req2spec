@@ -16,11 +16,11 @@
 - repeat: A-009
 - cancel: n/a — cancelling a cancellation is not an action
 - concurrent: A-010
-- failure: n/a — the order service makes no outside call to cancel; the refund is E01-REQ-05
-- bounds: n/a — no amount is entered; the refund is the order total, by E01-REQ-05
+- failure: n/a — a refund that fails midway is retried by the saga of the chosen boundaries, by E01-REQ-04
+- bounds: n/a — no amount is entered; the refund is the charge taken, by E01-REQ-04
 - permission: A-011
 - deadline: n/a — an open or paid order can be cancelled at any time
-- irreversible: n/a — a cancelled order is never reopened, and the refund follows from E01-REQ-05
+- irreversible: n/a — a cancelled order is never reopened, and its charge is refunded by E01-REQ-04
 
 ## Answers
 

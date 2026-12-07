@@ -77,6 +77,11 @@ BMAD core-tools and method come first, from BMAD's plugin marketplace:
 /plugin install bmad-method@bmad
 ```
 
+Then set up BMAD in the project: in Claude Code, ask the BMad Agent (the `bmad` skill) to run
+`bmad setup`, or type `/bmad setup`. This creates `_bmad/config.toml` and BMAD's helper scripts,
+`_bmad/method/scripts/tickets.py` among them, which the story trace uses. Skip it if the project
+already has `_bmad/`.
+
 Then req2spec:
 
 1. `/plugin marketplace add <path to this repository, or its GitHub owner/repo>`
@@ -120,18 +125,24 @@ them, and the guard refuses the obvious forms.
    ```
 
    The gatekeeper reads this key only from `~/.gitconfig` or `~/.config/git/config` of your real
-   account home (not `$HOME`, not repository config, no includes).
+   account home (not `$HOME`, not repository config, no includes). `git config --global` may write
+   somewhere else: to the file named by `GIT_CONFIG_GLOBAL`, under a custom `XDG_CONFIG_HOME`, or
+   under a `HOME` that is not your account home. Check that `summary` prints your fingerprint as
+   `Trusted key:`; if it says `not set`, put the setting in `~/.gitconfig` of your account.
 
-3. **Turn on SSH signing in the repository**, with the private key path, so that git asks for the
-   passphrase instead of using an agent:
+3. **Turn on SSH signing in the repository:**
 
    ```sh
    git config gpg.format ssh
    git config user.signingkey ~/.ssh/req2spec_signing
    ```
 
-   Do not set `tag.gpgSign` or `commit.gpgSign` globally: with the key in `ssh-agent`, every tag the
-   agent creates would be signed silently.
+   git passes this path to `ssh-keygen -Y sign`. If the key is loaded in `ssh-agent`, ssh-keygen
+   signs through the agent without asking; otherwise it asks for the passphrase. So the passphrase
+   protects you only while the key stays out of the agent.
+
+   Do not set `tag.gpgSign` or `commit.gpgSign` anywhere (global, system or repository config): with
+   the key in `ssh-agent`, every tag the agent creates would be signed silently.
 
 4. **Commit the allowed signers file** in a commit signed by the trusted key:
 
@@ -231,38 +242,42 @@ mkdir .req2spec && echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2sp
 git add -A && git commit -S -m "worked example"
 
 export REQ2SPEC_ALLOY_JAR=/path/to/alloy.jar           # the example has no installed copy
-R="uv run <this repository>/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment"
+# a shell function works in bash and zsh alike
+r2s() { uv run <this repository>/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment "$@"; }
 ```
 
 Then the steps. In a real task the agent writes each step's files between `start` and `check`; in
 the example they are already there.
 
 ```sh
-$R init
-$R start 0 && $R intake && $R check 0     # 10 requirements from 4 sources
-$R start 1 && $R check 1
-$R start 2 && $R check 2
-$R start 3 && $R check 3
-$R start 4                                 # refused: gate 1 not approved
-$R summary 1                               # read it, then run the git tag -s line it prints
-$R approve 1                               # approved by architect
-$R start 4 && $R check 4                   # variant A: cross-cutting E01-REQ-04 / variant B: none
-$R summary 2 && git tag -s ... && $R approve 2
-$R start 5 && $R check 5
-$R start 6 && $R check 6                   # runs Alloy and Z3, writes 06-verification.md
-$R start 7 && $R check 7
-$R start 8 && $R assemble && $R check 8
-$R summary 3 && git tag -s ... && $R approve 3   # the spec's frontmatter becomes status: approved
-$R status
+r2s init
+r2s start 0 && r2s intake && r2s check 0     # 10 requirements from 4 sources
+r2s start 1 && r2s check 1
+r2s start 2 && r2s check 2
+r2s start 3 && r2s check 3
+r2s start 4                                 # refused: gate 1 not approved
+r2s summary 1                               # read it, then run the git tag -s line it prints
+r2s approve 1                               # approved by architect
+r2s start 4 && r2s check 4                   # variant A: cross-cutting E01-REQ-04 / variant B: none
+r2s summary 2                               # then the git tag -s line it prints, typed in full
+r2s approve 2
+r2s start 5 && r2s check 5
+r2s start 6 && r2s check 6                   # runs Alloy and Z3, writes 06-verification.md
+r2s start 7 && r2s check 7
+r2s start 8 && r2s assemble && r2s check 8
+r2s summary 3                               # then the git tag -s line it prints, typed in full
+r2s approve 3                               # the spec's frontmatter becomes status: approved
+r2s status
 ```
 
 Read the result in
 `out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md`.
-To see the pipeline react, append a requirement to the epic PRD and run `$R status`: step 0 is back
+To see the pipeline react, append a requirement to the epic PRD and run `r2s status`: step 0 is back
 in draft and every later step is `not_started`.
 
-`tests/test_e2e.py` runs exactly this walk with the real tools and real signed tags, in a throwaway
-repository and a fake account home.
+`tests/test_e2e.py` runs these steps with the real tools and real signed tags, in a throwaway
+repository and a fake account home; it also checks that each `summary` prints the `git tag -s` line
+it then signs.
 
 ## Story trace
 
@@ -270,9 +285,13 @@ After gate 3, Sofia (`bmad-agent-po`) lists the specification in the container's
 in each story's `context:`, and slices the stories. Then:
 
 ```sh
-$R trace                    # trace clean: 5 properties, 2 stories
+r2s trace                   # trace clean: 5 properties, 2 stories
 uv run _bmad/method/scripts/tickets.py --project-root . trace out/initiative-shop/tickets/epic-order-payment
 ```
+
+The second command is BMAD's own trace, installed by `bmad setup`. The example folder has no
+`_bmad/method/`; there, run `tickets.py` from a BMAD-METHOD checkout
+(`skills/method/bmod-method/scripts/tickets.py`) with `--project-root` pointing at the example.
 
 req2spec's `trace` reads `tickets.toml` and the story files the way BMAD's `tickets.py` does. It
 fails with `TR-UNBOUND <id>` when no live story covers a property, `TR-NO-CONTEXT` when a binding
@@ -306,7 +325,7 @@ config, over a digest of the current files, with every git object re-hashed. Tha
 the agent cannot use your signing key. So:
 
 - keep the signing key passphrase-protected, and out of `ssh-agent` during agent sessions;
-- do not set `tag.gpgSign` or `commit.gpgSign` globally;
+- do not set `tag.gpgSign` or `commit.gpgSign` anywhere;
 - type the `git tag -s` and `approve` commands yourself, after reading `summary`.
 
 ## Limits of v1

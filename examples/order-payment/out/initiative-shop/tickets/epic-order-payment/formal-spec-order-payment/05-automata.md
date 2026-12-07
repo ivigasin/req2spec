@@ -7,7 +7,7 @@
 | Open | PayOrder / OrderPaid | the order is Open | Paid |
 | Open | PayOrder / ChargeDeclined | the order is Open | Open |
 | Open | CancelOrder / OrderCancelled | the order is Open | Cancelled |
-| Paid | CancelOrder / OrderCancelled, OrderRefunded | the order is Paid; the charge is refunded | Cancelled |
+| Paid | CancelOrder / OrderCancelled, OrderRefunded | the order is Paid | Cancelled |
 
 Forbidden:
 - Paid to Paid: a paid order is never charged again

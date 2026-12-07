@@ -767,21 +767,29 @@ after it was deleted must be signed by the trusted key itself.
 - `INV-2` is now numeric (`No overcharge`), a Z3 property over `Int` constants in
   `declarations.smt2` (`total`, `charged`, in cents).
 - `E01-REQ-03` has two parts ("keep the order open and record no charge"), formalized as
-  `E01-REQ-03.1` and `E01-REQ-03.2`; `E01-REQ-01`, `-02` and `-05` are sources of `INV-1`, `INV-2`
-  and `E01-REQ-04`.
-- Eleven assumptions (eight for `PayOrder`, three for `CancelOrder`); `A-006`, `A-007`, `A-011` are
-  non-properties.
+  `E01-REQ-03.1` and `E01-REQ-03.2`.
+- `E01-REQ-04` is one clause that spans both modules ("mark the order cancelled and the payment
+  service shall refund any charge taken"); its property is an obligation on the cancel step
+  (`CancelledNow` marker in the model). `E01-REQ-05` is a refund receipt, a non-property.
+- Every source a property lists is formalized by it (fix round 1). `E01-REQ-01` and `-02` are
+  sources of `INV-1` (and `-01` of `INV-2`).
+- Eleven assumptions (eight for `PayOrder`, three for `CancelOrder`). `A-002` (no pending state in
+  the model), `A-004` (a one-hour time bound), `A-006`, `A-007`, `A-008` (no support action in the
+  model), `A-009` (held by the state machine) and `A-011` are non-properties, each with its reason.
+- The model makes each pay step atomic, as INV-1's storage constraint does; it does not interleave
+  two clients' requests. The INV-1 L4 check text says so.
 - The epic PRD is a clean `prd-epic` run (the fixture's extraction edge cases are not in it).
 - Step-7 `checks` name the kind of check per level: L2 a property-based test quantified over inputs,
-  L3 a runtime observer over the journal, L4 `Alloy assert INV_1 checked over concurrent pay steps`.
+  L3 a runtime observer over the journal, L4 the Alloy check command, scope and model file.
   The shop fixture's wording was fixed the same way and its committed specification regenerated.
 - `INV-1`'s `paraphrase` is the verbatim answer of a fresh subagent given only the formula.
 
 The example ships the generated `00-requirements.md`, `06-verification.md` and the assembled
 specification (`status: draft`), but no `state.json`, `journal.log`, `story-binding.md` or `facts/`.
 `tests/test_e2e.py` copies it into a signed repo (`gitutil.make_repo` with the `_account_home`
-seam), runs init, steps 0-8 with intake and assemble, signs a real tag per gate and approves it,
-then runs `trace`. It also checks that a PRD edit reopens every step and that removing `INV-1`
+seam), runs init, steps 0-8 with intake and assemble, checks that `summary` prints the
+`git tag -s` line, signs that tag and approves each gate, once per module; each test then works
+on its own copy of the walked project. It also checks that a PRD edit reopens every step and that removing `INV-1`
 from every story gives `TR-UNBOUND INV-1`.
 
 The shop fixture stays the fixture of the earlier tests: its content (Bool `INV-2`, the extraction

@@ -95,7 +95,7 @@ Forbidden:
 | E01-REQ-01 | Paying an open order charges the order total once; paying a paid order is rejected. | pre_action_check | L1: unit test pays an open order and a paid order; L2: property-based test: for any sequence of pay requests on one order, every payment after the first is rejected | E01-REQ-01, E01-REQ-02, A-006 |
 | E01-REQ-03 | A declined charge leaves the order open. | transition | L1: unit test a declined charge leaves the order open | E01-REQ-03, A-004 |
 | E01-REQ-04 | Cancelling an open order cancels it, and cancelling a paid order refunds it. | transition | L1: unit test cancelling an open and a paid order; L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with no charge | E01-REQ-04, E01-REQ-05, A-007, A-008 |
-| INV-1 | An order is charged at most once. | storage_constraint | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als) | INV-1, A-001, A-003 |
+| INV-1 | An order is charged at most once. | storage_constraint | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint | INV-1, A-001, A-003 |
 | INV-2 | A cancelled order is never charged. | pre_action_check | L1: unit test a cancelled order cannot be charged | INV-2, A-002, A-009 |
 
 ### payments
@@ -131,7 +131,7 @@ Forbidden:
 - E01-REQ-04: L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with no charge
 - INV-1: L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored
 - INV-1: L3: runtime observer over the payment journal flags any order with a second charge
-- INV-1: L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als)
+- INV-1: L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint
 - INV-2: L1: unit test a cancelled order cannot be charged
 
 ## 9. Story binding
@@ -142,9 +142,9 @@ Stories are bound to these properties by BMAD. Run `req2spec.py trace`; the resu
 
 | Source | Property | Module | Check |
 |---|---|---|---|
-| A-001 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als) |
+| A-001 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint |
 | A-002 | INV-2 | orders | L1: unit test a cancelled order cannot be charged |
-| A-003 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als) |
+| A-003 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint |
 | A-004 | E01-REQ-03 | orders | L1: unit test a declined charge leaves the order open |
 | A-005 | — | — | non-property: anyone may pay, no restriction to formalize |
 | A-006 | E01-REQ-01 | orders | L1: unit test pays an open order and a paid order; L2: property-based test: for any sequence of pay requests on one order, every payment after the first is rejected |
@@ -159,7 +159,7 @@ Stories are bound to these properties by BMAD. Run `req2spec.py trace`; the resu
 | E01-REQ-04 | E01-REQ-04 | orders | L1: unit test cancelling an open and a paid order; L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with no charge |
 | E01-REQ-05 | E01-REQ-04 | orders | L1: unit test cancelling an open and a paid order; L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with no charge |
 | E01-REQ-06 | — | — | non-property: telemetry, not domain behaviour |
-| INV-1 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als) |
+| INV-1 | INV-1 | orders | L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored; L3: runtime observer over the payment journal flags any order with a second charge; L4: Alloy check INV_1 for 4 but 10 steps (model/order.als) over every sequence of whole pay, decline and cancel steps; pay is atomic by the storage constraint |
 | INV-2 | INV-2 | orders | L1: unit test a cancelled order cannot be charged |
 | INV-3 | — | — | non-property: audit logging is infrastructure |
 
