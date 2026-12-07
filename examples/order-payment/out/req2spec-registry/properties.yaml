@@ -1,0 +1,161 @@
+properties:
+- id: E01-REQ-03.1
+  task: epic-order-payment
+  statement: A declined charge leaves the order open.
+  kind: obligation
+  formal: 'assert E01_REQ_03_1 { always (all o: Order | o in Declined implies o.state = Open) }'
+  formal_lang: alloy
+  sources:
+  - E01-REQ-03
+  irreversible: false
+  concurrent: false
+  paraphrase: null
+  violating_scenario: The provider declines Dana's card and the order is shown as paid.
+  violating_scenario_smt: null
+  footprint:
+  - order.status
+  - charge.declined
+  owner_module: orders
+  enforced_by: transition
+  levels:
+  - L1
+  - L2
+  checks:
+  - 'L1: example-based test: the provider declines the charge of an open order; the order is still open'
+  - 'L2: property-based test: for any sequence of pay attempts with declines at any positions, every declined attempt leaves the order open'
+  status: draft
+- id: E01-REQ-03.2
+  task: epic-order-payment
+  statement: A declined charge records no charge for the order.
+  kind: obligation
+  formal: 'assert E01_REQ_03_2 { always (all o: Order | o in Declined implies no o.charges) }'
+  formal_lang: alloy
+  sources:
+  - E01-REQ-03
+  irreversible: false
+  concurrent: false
+  paraphrase: null
+  violating_scenario: The provider declines Dana's card, the order keeps a charge record, and her
+    next payment is rejected as a second charge.
+  violating_scenario_smt: null
+  footprint:
+  - payment.charge
+  - charge.declined
+  owner_module: orders
+  enforced_by: transition
+  levels:
+  - L1
+  checks:
+  - 'L1: example-based test: after a declined charge the payment journal holds no charge for the order'
+  status: draft
+- id: E01-REQ-04
+  task: epic-order-payment
+  statement: A cancelled order holds no charge; cancelling a paid order refunds it.
+  kind: ordering
+  formal: 'assert E01_REQ_04 { always (all o: Order | (o.state in Open + Paid and o.state'' = Cancelled) implies no o.charges'') }'
+  formal_lang: alloy
+  sources:
+  - E01-REQ-04
+  - E01-REQ-05
+  - A-002
+  - A-008
+  - A-009
+  - A-010
+  irreversible: false
+  concurrent: false
+  paraphrase: null
+  violating_scenario: Dana cancels a paid order; the order is cancelled and no refund is made.
+  violating_scenario_smt: null
+  footprint:
+  - order.status
+  - payment.refund
+  owner_module: orders
+  enforced_by: transition
+  levels:
+  - L1
+  - L2
+  - L3
+  checks:
+  - 'L1: example-based test: cancel an open order (cancelled, no refund) and a paid order (cancelled, one refund of the total)'
+  - 'L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with charges minus refunds equal to zero'
+  - 'L3: runtime observer over the order and payment journals flags a paid order cancelled more than 15 minutes ago with no OrderRefunded event (the saga''s stuck-step alarm)'
+  status: draft
+- id: INV-1
+  task: epic-order-payment
+  statement: An order is charged at most once.
+  kind: invariant
+  formal: 'assert INV_1 { always (all o: Order | lone o.charges) }'
+  formal_lang: alloy
+  sources:
+  - INV-1
+  - E01-REQ-01
+  - E01-REQ-02
+  - A-001
+  - A-003
+  - A-004
+  irreversible: true
+  concurrent: true
+  paraphrase: At every point in time, each order must have at most one charge associated with it.
+  violating_scenario: Dana's phone and laptop both send Pay for the same order at the same moment,
+    and both charges go through.
+  violating_scenario_smt: null
+  footprint:
+  - payment.charge
+  owner_module: orders
+  enforced_by: storage_constraint
+  levels:
+  - L2
+  - L3
+  - L4
+  checks:
+  - 'L2: property-based test: for any interleaving of 1 to 20 pay requests on one order from any number of clients, the payment journal holds at most one charge for the order'
+  - 'L3: runtime observer over the payment journal flags any order with a second charge, including charges written by the reconciliation job'
+  - 'L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als)'
+  status: draft
+- id: INV-2
+  task: epic-order-payment
+  statement: An order is never charged more than its total.
+  kind: invariant
+  formal: (assert (and (>= charged 0) (<= charged total)))
+  formal_lang: z3
+  sources:
+  - INV-2
+  - E01-REQ-01
+  - A-005
+  irreversible: false
+  concurrent: false
+  paraphrase: null
+  violating_scenario: Dana's order totals 40.00; a discount applied the wrong way asks the provider
+    for 80.00, and she is charged 80.00.
+  violating_scenario_smt: (assert (= total 4000)) (assert (= charged 8000))
+  footprint:
+  - payment.charge
+  - order.total
+  owner_module: orders
+  enforced_by: pre_action_check
+  levels:
+  - L1
+  - L2
+  checks:
+  - 'L1: example-based test: a 40.00 order is charged 40.00, and a request for 80.00 is refused before the provider is called'
+  - 'L2: property-based test: for any order total from 0.01 to 100000.00 and any requested amount, the provider is called only when the amount is between zero and the total'
+  status: draft
+non_properties:
+- id: A-006
+  task: epic-order-payment
+  reason: anyone may pay for an order; there is no restriction to formalize
+- id: A-007
+  task: epic-order-payment
+  reason: open orders have no payment deadline in this epic; nothing to formalize
+- id: A-011
+  task: epic-order-payment
+  reason: who may cancel is authorization, outside the formal model
+- id: CAP-1
+  task: epic-order-payment
+  reason: a capability label; its behaviour is stated by the requirements
+- id: E01-REQ-06
+  task: epic-order-payment
+  reason: telemetry for OKR-1, not domain behaviour
+- id: INV-3
+  task: epic-order-payment
+  reason: the audit trail is infrastructure, kept by the order service's journal

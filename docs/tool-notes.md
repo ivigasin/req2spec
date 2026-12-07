@@ -756,3 +756,51 @@ the gate re-verifies every past signers commit against its parent's file on each
 parent still lists the expired key. So do not put `valid-before` on keys in `allowed_signers`; retire a
 key by removing its line in a commit signed by another listed key. A commit that re-creates the file
 after it was deleted must be signed by the trusted key itself.
+
+## Worked example and end-to-end test (task 15)
+
+### The example
+
+`examples/order-payment/` is a BMAD project root (`_bmad/config.toml`, `out/initiative-shop/…`,
+`out/req2spec-registry/`). It was built from the shop fixture and reworked:
+
+- `INV-2` is now numeric (`No overcharge`), a Z3 property over `Int` constants in
+  `declarations.smt2` (`total`, `charged`, in cents).
+- `E01-REQ-03` has two parts ("keep the order open and record no charge"), formalized as
+  `E01-REQ-03.1` and `E01-REQ-03.2`; `E01-REQ-01`, `-02` and `-05` are sources of `INV-1`, `INV-2`
+  and `E01-REQ-04`.
+- Eleven assumptions (eight for `PayOrder`, three for `CancelOrder`); `A-006`, `A-007`, `A-011` are
+  non-properties.
+- The epic PRD is a clean `prd-epic` run (the fixture's extraction edge cases are not in it).
+- Step-7 `checks` name the kind of check per level: L2 a property-based test quantified over inputs,
+  L3 a runtime observer over the journal, L4 `Alloy assert INV_1 checked over concurrent pay steps`.
+  The shop fixture's wording was fixed the same way and its committed specification regenerated.
+- `INV-1`'s `paraphrase` is the verbatim answer of a fresh subagent given only the formula.
+
+The example ships the generated `00-requirements.md`, `06-verification.md` and the assembled
+specification (`status: draft`), but no `state.json`, `journal.log`, `story-binding.md` or `facts/`.
+`tests/test_e2e.py` copies it into a signed repo (`gitutil.make_repo` with the `_account_home`
+seam), runs init, steps 0-8 with intake and assemble, signs a real tag per gate and approves it,
+then runs `trace`. It also checks that a PRD edit reopens every step and that removing `INV-1`
+from every story gives `TR-UNBOUND INV-1`.
+
+The shop fixture stays the fixture of the earlier tests: its content (Bool `INV-2`, the extraction
+edge cases in the epic PRD) is what those tests assert on.
+
+### BMAD cross-check on the example
+
+`uv run vendor/bmad-method/skills/method/bmod-method/scripts/tickets.py --project-root examples/order-payment trace out/initiative-shop/tickets/epic-order-payment`, exit 0:
+
+```json
+{"folder": "epic-order-payment", "container_type": "epic", "declared_ids": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-06"], "parked_ids": [], "uncovered_ids": [], "dangling_covers": [], "dangling_invariants": [], "covers_drift": [], "declared_okrs": ["OKR-1"], "unmapped_okrs": [], "okr_coverage": {"OKR-1": {"requirements": ["E01-REQ-06"], "stories": ["1.1"], "claimed_by_stories": ["1.1"]}}, "declared_invariants": ["INV-1", "INV-2"], "missing_context": [], "plan_coverage": [], "clean": true, "refined": true}
+```
+
+`uv run vendor/bmad-method/skills/method/bmod-method/scripts/tickets.py --project-root examples/order-payment status out/initiative-shop/tickets/epic-order-payment`, exit 0:
+
+```json
+{"store": "repo", "folder": "epic-order-payment", "tickets": [{"epic": "epic-order-payment", "id": 1, "file": null, "type": "story", "tracker_id": "", "title": "Customers pay for an order once", "status": "", "tracker_status": "", "state": "planned", "assignee": "", "hitl": false, "risk": "medium", "covers": ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-06"], "estimate": "", "refine": true, "refined": false, "blocked_at": "", "blocked_reason": "", "ref": "1.1", "after": [], "blocks": [2]}, {"epic": "epic-order-payment", "id": 2, "file": "story-cancel-and-refund.md", "type": "story", "tracker_id": "", "title": "Customers cancel orders and get refunds", "status": "", "tracker_status": "", "state": "backlog", "assignee": "", "hitl": false, "risk": "medium", "covers": ["E01-REQ-04", "E01-REQ-05"], "estimate": "", "refine": true, "refined": false, "blocked_at": "", "blocked_reason": "", "ref": "1.2", "after": [1], "blocks": []}, {"epic": "epic-order-payment", "id": 3, "file": "story-old-flow.md", "type": "story", "tracker_id": "", "title": "Customers pay through the old checkout flow", "status": "dropped", "tracker_status": "", "state": "dropped", "assignee": "", "hitl": false, "risk": "low", "covers": ["E01-REQ-01", "E01-REQ-02"], "estimate": "", "refine": true, "refined": false, "blocked_at": "", "blocked_reason": "", "ref": "1.3", "after": [], "blocks": []}], "counts": {"total": 3, "planned": 1, "backlog": 1, "dropped": 1}, "longest_remaining_chain": ["1.1", "1.2"], "unpinned_after": [], "undeclared_after": [], "order_conflict": [], "next_id": 4, "container_type": "epic", "has_spec": true, "unadopted_runs": [{"path": "formal-spec-order-payment/formal-spec-order-payment.md", "template": "formal-spec", "status": "draft"}], "companions": [], "unrefined_epics": [], "ready_entries": [], "open_questions_count": 0}
+```
+
+`trace` is clean; `status` lists story 3 as dropped and the specification under `unadopted_runs`,
+the hand-over signal, until the epic's `companions:` names it. req2spec's own `trace` on the same
+tree after gate 3: `trace clean: 5 properties, 2 stories`.

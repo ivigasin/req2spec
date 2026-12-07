@@ -23,7 +23,7 @@ properties:
   - L2
   checks:
   - 'L1: unit test pays an open order and a paid order'
-  - 'L2: contract test of the payment endpoint rejects a second payment'
+  - 'L2: property-based test: for any sequence of pay requests on one order, every payment after the first is rejected'
 - id: E01-REQ-03
   task: epic-order-payment
   statement: A declined charge leaves the order open.
@@ -68,7 +68,7 @@ properties:
   - L2
   checks:
   - 'L1: unit test cancelling an open and a paid order'
-  - 'L2: contract test a paid cancellation issues a refund'
+  - 'L2: property-based test: for any interleaving of pay and cancel requests on one order, a cancelled order ends with no charge'
 - id: INV-1
   task: epic-order-payment
   statement: An order is charged at most once.
@@ -93,9 +93,9 @@ properties:
   - L3
   - L4
   checks:
-  - 'L2: unique constraint on the charge per order id'
-  - 'L3: replay test of the pay journal charges once'
-  - 'L4: concurrent pay stress test charges once'
+  - 'L2: property-based test: for any interleaving of pay requests on one order, at most one charge is stored'
+  - 'L3: runtime observer over the payment journal flags any order with a second charge'
+  - 'L4: Alloy assert INV_1 checked over concurrent pay steps: check INV_1 for 4 but 10 steps (model/order.als)'
 - id: INV-2
   task: epic-order-payment
   statement: A cancelled order is never charged.
