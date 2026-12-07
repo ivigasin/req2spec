@@ -37,10 +37,10 @@ req2spec is a module for BMAD v7.2, so BMAD comes first. In Claude Code, inside 
 
 Set BMAD up in the project if it has no `_bmad/` folder yet: type `/bmad setup`.
 
-Then add req2spec. Point the marketplace at this repository (a local path works):
+Then add req2spec from GitHub (a path to a local clone works too):
 
 ```
-/plugin marketplace add /path/to/req2spec
+/plugin marketplace add ivigasin/req2spec
 /plugin install req2spec@req2spec
 ```
 
@@ -206,16 +206,24 @@ In CI or on another machine, `trace` needs your trusted key in that account's gi
 ## 8. Try it first on the worked example
 
 `examples/order-payment/` is a complete BMAD project with every file already written, so you can
-walk the gates without an agent. Do the signing setup in section 3 first, then:
+walk the gates without an agent. Do the signing setup in section 3 first, then clone the repository
+and fetch the Alloy jar into it:
+
+```sh
+git clone https://github.com/ivigasin/req2spec ~/req2spec
+~/req2spec/scripts/fetch_alloy.sh               # writes ~/req2spec/vendor/alloy.jar
+```
+
+Then, in a scratch folder:
 
 ```sh
 mkdir /tmp/order-payment && cd /tmp/order-payment && git init -q
-cp -R /path/to/req2spec/examples/order-payment/. .
+cp -R ~/req2spec/examples/order-payment/. .
 mkdir .req2spec && echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2spec/allowed_signers
 git add -A && git commit -S -m "worked example"
 
-export REQ2SPEC_ALLOY_JAR=/path/to/alloy.jar
-r2s() { uv run /path/to/req2spec/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py \
+export REQ2SPEC_ALLOY_JAR=~/req2spec/vendor/alloy.jar
+r2s() { uv run ~/req2spec/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py \
           --container out/initiative-shop/tickets/epic-order-payment "$@"; }
 
 r2s init

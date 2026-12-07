@@ -87,7 +87,7 @@ already has `_bmad/`.
 
 Then req2spec:
 
-1. `/plugin marketplace add <path to this repository, or its GitHub owner/repo>`
+1. `/plugin marketplace add ivigasin/req2spec` (or the path to a local clone)
 2. `/plugin install req2spec@req2spec`
 3. Ask the BMad Agent: "run `bmad setup req2spec`". It copies the scripts to
    `{project-root}/_bmad/req2spec/scripts/` and asks two questions: where the Alloy jar is, and
@@ -268,17 +268,20 @@ one dropped), and every file an agent following the req2spec skills writes for i
 
 It ships without `state.json`, so you can walk it through every gate yourself. In a scratch folder,
 after the signing setup above (the trusted key, `gpg.format` and `user.signingkey` in your global
-config):
+config), with a clone of this repository in `~/req2spec`:
 
 ```sh
+git clone https://github.com/ivigasin/req2spec ~/req2spec
+~/req2spec/scripts/fetch_alloy.sh                    # writes ~/req2spec/vendor/alloy.jar
+
 mkdir order-payment && cd order-payment && git init -q
-cp -R <this repository>/examples/order-payment/. .
+cp -R ~/req2spec/examples/order-payment/. .
 mkdir .req2spec && echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2spec/allowed_signers
 git add -A && git commit -S -m "worked example"
 
-export REQ2SPEC_ALLOY_JAR=/path/to/alloy.jar           # the example has no installed copy
+export REQ2SPEC_ALLOY_JAR=~/req2spec/vendor/alloy.jar  # the example has no installed copy
 # a shell function works in bash and zsh alike
-r2s() { uv run <this repository>/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment "$@"; }
+r2s() { uv run ~/req2spec/plugins/req2spec/skills/bmod-req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment "$@"; }
 ```
 
 Then the steps. In a real task the agent writes each step's files between `start` and `check`; in
