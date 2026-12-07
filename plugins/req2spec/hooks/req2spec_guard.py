@@ -233,6 +233,37 @@ def _normalise(cmd: str) -> str:
     return s
 
 
+def _collapse_paths(s: str) -> str:
+    """`a//b`, `a/./b` and `a/x/../b` read as `a/b`, so path rules see the path git would open."""
+    prev = None
+    while prev != s:
+        prev = s
+        s = re.sub(r"/{2,}", "/", s)
+        s = re.sub(r"/\.(?=/)", "", s)
+        s = re.sub(r"(^|[\s/=])(?!\.\.(?:/|\s|$))[^\s/]+/\.\.(?:/|(?=\s|$))", r"\1", s)
+    return s
+
+
+# `cd <...>.git[/sub]`: relative paths after it name files inside the git dir
+GIT_DIR_CD_RE = re.compile(r"\bcd\s+(?:\S*/)?(\.git(?:/\S*)?)(?=\s|$|[;&|])")
+
+
+def _git_dir_paths(s: str, cwd: str | None) -> str:
+    """For each `cd` into a git dir (or a cwd inside one), the later relative words as
+    `.git/<sub>/<word>`, so `cd .git && echo x >> config` reads like `.git/config`."""
+    starts = [(m.group(1), m.end()) for m in GIT_DIR_CD_RE.finditer(s)]
+    m = re.search(r"/(\.git(?:/.*)?)$", (cwd or "").replace("\\", "/"))
+    if m:
+        starts.insert(0, (m.group(1), 0))
+    extra = []
+    for sub, at in starts:
+        base = sub.rstrip("/") + "/"
+        for w in re.split(r"[\s;&|<>()]+", s[at:]):
+            if w and not w.startswith(("/", "-", "$", "~")):
+                extra.append(_collapse_paths(base + w.removeprefix("./")))
+    return " ".join(extra)
+
+
 def _long_prefix(arg: str, option: str, shortest: int) -> bool:
     """git accepts any unambiguous prefix of a long option (`--sig` for `--sign`)."""
     name = arg.split("=", 1)[0]
@@ -333,7 +364,10 @@ def _exempt(cmd: str, low: str) -> bool:
 
 
 def decide_bash(cmd: str, cwd: str | None) -> str | None:
-    norm = _normalise(cmd)
+    norm = _collapse_paths(_normalise(cmd))
+    inside = _git_dir_paths(norm, cwd)
+    if inside:
+        norm += "\n" + inside
     low = re.sub(r"[ \t]+", " ", norm.lower()).strip()
     in_task = bool(cwd and "/formal-spec-" in cwd.lower())
 

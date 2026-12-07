@@ -449,3 +449,36 @@ def test_fix3_settings_escaped_old_string_denied(tmp_path):
 def test_settings_edit_unrelated_to_hooks_allowed():
     assert decide("Edit", file_path="/p/.claude/settings.json", old_string='"allow": []',
                   new_string='"allow": ["Bash(npm test)"]') == "allow"
+
+
+# --- final review: path variants and `cd` into the git dir -------------------------------------
+
+@pytest.mark.parametrize("cmd", [
+    "echo x > .git//objects/ab/cd",
+    "echo x > .git/./refs/tags/req2spec/t",
+    "cd .git && printf '[gpg \"ssh\"]\\n program=/tmp/x\\n' >> config",
+    "echo '[gpg \"ssh\"] program=/tmp/x' >> .git//config",
+    "cp evil .git//hooks/reference-transaction",
+    "echo x > .git/objects/../config",
+    "cd repo/.git/hooks && cp evil pre-commit",
+    "cd .git && echo x > shallow",
+    "cd .git/info; echo / > grafts",
+    "cd .git && echo x > packed-refs",
+    "cd .git && touch refs/tags/req2spec/x",
+    "cd .git; cp ../evil objects/ab/cd",
+    "printf '{}' > out/x/formal-spec-a//state.json",
+])
+def test_final_path_variants_denied(cmd):
+    assert decide("Bash", command=cmd) == "deny"
+
+
+def test_final_cwd_inside_git_dir_denied():
+    assert decide("Bash", cwd="/repo/.git", command="echo x >> config") == "deny"
+
+
+@pytest.mark.parametrize("cmd", [
+    "cd .git && cat config", "echo hi > a//b.txt", "cat ../README.md",
+    "echo '(assert false)' >> out/req2spec-registry/declarations.smt2",
+])
+def test_final_path_variants_allowed(cmd):
+    assert decide("Bash", command=cmd) == "allow"
