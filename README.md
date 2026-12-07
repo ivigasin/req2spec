@@ -130,14 +130,19 @@ them, and the guard refuses the obvious forms.
    under a `HOME` that is not your account home. Check that `summary` prints your fingerprint as
    `Trusted key:`; if it says `not set`, put the setting in `~/.gitconfig` of your account.
 
-3. **Turn on SSH signing in the repository:**
+3. **Turn on SSH signing in your global config**, not in the repository:
 
    ```sh
-   git config gpg.format ssh
-   git config user.signingkey ~/.ssh/req2spec_signing
+   git config --global gpg.format ssh
+   git config --global user.signingkey ~/.ssh/req2spec_signing
    ```
 
-   git passes this path to `ssh-keygen -Y sign`. If the key is loaded in `ssh-agent`, ssh-keygen
+   Repository config (`.git/config`) is a file in the agent's working tree. Keep signing settings
+   out of it: the tag command that `summary` prints pins `gpg.format=ssh` and `gpg.ssh.program` to
+   the absolute `ssh-keygen` it resolved, so a repo-local `gpg.ssh.program` cannot take the
+   signature over, but `user.signingkey` still comes from your config.
+
+   git passes the `user.signingkey` path to `ssh-keygen -Y sign`. If the key is loaded in `ssh-agent`, ssh-keygen
    signs through the agent without asking; otherwise it asks for the passphrase. So the passphrase
    protects you only while the key stays out of the agent.
 
@@ -204,11 +209,23 @@ uv run _bmad/req2spec/scripts/req2spec.py --container out/initiative-shop/ticket
 
 `summary` prints what changed since the last approval, the sources, new assumptions, each
 irreversible property next to a paraphrase written by a fresh subagent that saw only the formula,
-the cross-cutting properties (gates 2 and 3), your trusted key, the digest of everything the gate
-covers, and the exact tag command. Read it, then:
+the requirements that were not formalized (with the reason for each), the cross-cutting properties
+(gates 2 and 3), your trusted key, the digest of everything the gate covers, and the exact tag
+command. "Changed since last approval" lists the changed properties and, from the previous
+approval of the same gate, each step whose outputs changed (boundaries, automata, model files...).
+
+Before you sign, check where git takes its signing settings from:
 
 ```sh
-git tag -s req2spec/epic-order-payment/gate-1-<digest prefix> -m "gate=1 digest=<digest>"   # as printed
+git config --show-origin --get-regexp '^(gpg|user\.signingkey|core\.hookspath|tag\.gpgsign)'
+```
+
+Every line should come from your global config (`file:/Users/you/.gitconfig`), none from
+`file:.git/config`. A repo-local `core.hooksPath`, `gpg.*` or `user.signingkey` that you did not set
+is a reason to stop. Then type the printed command and approve:
+
+```sh
+git -c gpg.format=ssh -c gpg.ssh.program=/usr/bin/ssh-keygen tag -s req2spec/epic-order-payment/gate-1-<digest prefix> -m "gate=1 digest=<digest>"   # as printed
 uv run _bmad/req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment approve 1
 ```
 
@@ -216,6 +233,17 @@ uv run _bmad/req2spec/scripts/req2spec.py --container out/initiative-shop/ticket
 re-hashes them, checks the history of `.req2spec/allowed_signers` back to a commit signed by the
 trusted key, checks the tag's SSH signature against that file with `ssh-keygen`, and compares the
 digest in the tag with the files as they are now. It prints `approved by <principal>`.
+
+`approved` in `state.json` is never taken on trust. Wherever an approval is used (starting any
+step after a gate, `trace`, and the `status: approved` written to the registry and the
+specification), the gatekeeper verifies the gate's signed tag over the current files again, the same
+way `approve` does. A `state.json` edited to say `approved` without a valid tag opens nothing:
+`start` is refused with `gate N not approved: <why>`, `trace` reports
+`TR-STALE <task>: gate N not approved: <why>`, and the statuses stay `draft`.
+
+Every gatekeeper action goes to `journal.log`, including invalidations found on refresh
+(`"actor": "gatekeeper", "action": "invalidate"`, with the steps, the reason and the new
+fingerprint) and refused approvals (`"action": "approve-refused"`, with the error).
 
 ## Walk-through: the worked example
 
@@ -232,12 +260,12 @@ one dropped), and every file an agent following the req2spec skills writes for i
 - two boundary variants, the Alloy model with four negative models, and the scope part.
 
 It ships without `state.json`, so you can walk it through every gate yourself. In a scratch folder,
-after the signing setup above (the trusted key in your global config):
+after the signing setup above (the trusted key, `gpg.format` and `user.signingkey` in your global
+config):
 
 ```sh
 mkdir order-payment && cd order-payment && git init -q
 cp -R <this repository>/examples/order-payment/. .
-git config gpg.format ssh && git config user.signingkey ~/.ssh/req2spec_signing
 mkdir .req2spec && echo "architect $(cat ~/.ssh/req2spec_signing.pub)" > .req2spec/allowed_signers
 git add -A && git commit -S -m "worked example"
 
@@ -256,16 +284,16 @@ r2s start 1 && r2s check 1
 r2s start 2 && r2s check 2
 r2s start 3 && r2s check 3
 r2s start 4                                 # refused: gate 1 not approved
-r2s summary 1                               # read it, then run the git tag -s line it prints
+r2s summary 1                               # read it, then run the `git -c ... tag -s` line it prints
 r2s approve 1                               # approved by architect
 r2s start 4 && r2s check 4                   # variant A: cross-cutting E01-REQ-04 / variant B: none
-r2s summary 2                               # then the git tag -s line it prints, typed in full
+r2s summary 2                               # then the tag line it prints, typed in full
 r2s approve 2
 r2s start 5 && r2s check 5
 r2s start 6 && r2s check 6                   # runs Alloy and Z3, writes 06-verification.md
 r2s start 7 && r2s check 7
 r2s start 8 && r2s assemble && r2s check 8
-r2s summary 3                               # then the git tag -s line it prints, typed in full
+r2s summary 3                               # then the tag line it prints, typed in full
 r2s approve 3                               # the spec's frontmatter becomes status: approved
 r2s status
 ```
@@ -276,8 +304,8 @@ To see the pipeline react, append a requirement to the epic PRD and run `r2s sta
 in draft and every later step is `not_started`.
 
 `tests/test_e2e.py` runs these steps with the real tools and real signed tags, in a throwaway
-repository and a fake account home; it also checks that each `summary` prints the `git tag -s` line
-it then signs.
+repository and a fake account home; it also checks that each `summary` prints the pinned
+`git -c gpg.format=ssh -c gpg.ssh.program=<ssh-keygen> tag -s` line it then signs.
 
 ## Story trace
 
@@ -295,9 +323,9 @@ The second command is BMAD's own trace, installed by `bmad setup`. The example f
 
 req2spec's `trace` reads `tickets.toml` and the story files the way BMAD's `tickets.py` does. It
 fails with `TR-UNBOUND <id>` when no live story covers a property, `TR-NO-CONTEXT` when a binding
-story does not list the specification, and `TR-STALE` when the specification is not approved or a
-step went stale. It writes the binding table to `story-binding.md`. BMAD's own `trace` must be
-clean too; until the specification is a companion, BMAD's `status` lists it under
+story does not list the specification, and `TR-STALE` when the specification is not approved, a
+gate's signed tag no longer verifies, or a step went stale. It writes the binding table to
+`story-binding.md`. BMAD's own `trace` must be clean too; until the specification is a companion, BMAD's `status` lists it under
 `unadopted_runs`.
 
 ## What the guard protects, and what it does not
@@ -319,14 +347,18 @@ environment Claude Code was launched with, or a tool outside the hook's matcher 
 or git server, for example). `docs/tool-notes.md` lists these residual risks and the known false
 positives in full.
 
-The **real control is cryptographic**, in `approve`: a gate counts only with a tag signed by a key
-in `.req2spec/allowed_signers`, whose history leads back to the key you pinned in your global git
-config, over a digest of the current files, with every git object re-hashed. That holds as long as
-the agent cannot use your signing key. So:
+The **real control is cryptographic**, in `approve` and again wherever an approval is used: a gate
+counts only with a tag signed by a key in `.req2spec/allowed_signers`, whose history leads back to
+the key you pinned in your global git config, over a digest of the current files, with every git
+object re-hashed. `state.json` saying `approved` is not enough: `start`, `trace` and the status sync
+re-verify the tag. That holds as long as the agent cannot use your signing key or your signing
+settings. So:
 
 - keep the signing key passphrase-protected, and out of `ssh-agent` during agent sessions;
-- do not set `tag.gpgSign` or `commit.gpgSign` anywhere;
-- type the `git tag -s` and `approve` commands yourself, after reading `summary`.
+- do not set `tag.gpgSign` or `commit.gpgSign` anywhere, and keep `gpg.*` and `user.signingkey` in
+  your global config, not the repository's;
+- before signing, run `git config --show-origin --get-regexp '^(gpg|user\.signingkey|core\.hookspath|tag\.gpgsign)'`;
+- type the printed `git -c ... tag -s` and `approve` commands yourself, after reading `summary`.
 
 ## Limits of v1
 

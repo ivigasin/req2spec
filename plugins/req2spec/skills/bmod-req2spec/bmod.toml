@@ -17,7 +17,7 @@ skills = [
 ]
 required_skills = [
   { skill = "bmad", version = "7.2.0", source = "plugin:bmad-core-tools" },
-  { skill = "bmad-agent-po", source = "plugin:bmad-method" },
+  { skill = "bmad-agent-po", version = "7.2.0", source = "plugin:bmad-method" },
 ]
 # Every file under scripts/, sorted. A file not listed here is not installed;
 # tests/test_manifests.py fails when this list and the tree differ.

@@ -108,7 +108,7 @@ def test_gate_skills_teach_trust_root(n):
     text = skill_text(n)
     assert "git config --global req2spec.trustedKey" in text
     assert ".req2spec/allowed_signers" in text
-    assert "git tag -s" in text
+    assert "gpg.ssh.program=... tag -s" in text
 
 
 def test_orchestrator():

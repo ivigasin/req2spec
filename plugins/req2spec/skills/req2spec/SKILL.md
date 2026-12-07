@@ -77,7 +77,7 @@ override:
    - the new assumptions;
    - the irreversible properties next to their paraphrases;
    - `Trusted key:` and `Digest:`;
-   - the exact `git tag -s ...` command.
+   - the exact `git -c gpg.format=ssh -c gpg.ssh.program=... tag -s ...` command.
 
    Approval is the architect's alone:
    - once per machine, they run `git config --global req2spec.trustedKey <SHA256 fingerprint>`

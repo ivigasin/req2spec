@@ -29,7 +29,7 @@ def test_record_requirements_and_config():
     b = _record()
     assert b["required_skills"] == [
         {"skill": "bmad", "version": "7.2.0", "source": "plugin:bmad-core-tools"},
-        {"skill": "bmad-agent-po", "source": "plugin:bmad-method"},
+        {"skill": "bmad-agent-po", "version": "7.2.0", "source": "plugin:bmad-method"},
     ]
     assert b["pre_install_message"] == ""
     assert "Java 17+" in b["post_install_message"] and "Soufflé" in b["post_install_message"]
@@ -77,5 +77,5 @@ def test_routing_has_method_slot():
 def test_help_topic():
     meta, body = fm.split((RECORD / "help" / "req2spec.md").read_text(encoding="utf-8"))
     assert meta["title"] and meta["when"] and meta["tags"]
-    for word in ("Gate 1", "Gate 2", "Gate 3", "formal-spec-", "summary", "git tag -s"):
+    for word in ("Gate 1", "Gate 2", "Gate 3", "formal-spec-", "summary", "tag -s"):
         assert word in body, word

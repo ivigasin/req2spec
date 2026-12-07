@@ -68,8 +68,8 @@ The commands below are the architect's, typed by a person; the agent never runs 
    commit that touches it must be signed by the trusted key; every later change must be signed by a
    key already listed.
 3. For each gate: `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> summary <gate>`.
-   Read the summary. It prints `Trusted key:`, `Digest:` and the exact `git tag -s ...` command.
-4. Run that `git tag -s` command: SSH-signed tags only.
+   Read the summary. It prints `Trusted key:`, `Digest:` and the exact `git -c gpg.format=ssh -c gpg.ssh.program=... tag -s ...` command.
+4. Run that tag command as printed (it pins `gpg.format=ssh` and `gpg.ssh.program`): SSH-signed tags only.
 5. `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> approve <gate>`.
    It checks the signature against `.req2spec/allowed_signers` and the digest against the current
    files. Gate 3 also sets `status: approved` in the specification.

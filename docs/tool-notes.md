@@ -594,6 +594,11 @@ subcommand.
   `.claude/plugins` or `.claude/settings`. Write-ish means `>`, `tee`, `sed -i`, `cp`,
   `mv`, `rm`, `ln`, `dd`, `touch`, `find -delete` or `-exec`, an editor, any interpreter, or
   `git checkout`, `restore`, `reset`, `stash`, `apply` and the like.
+  Before these rules run, paths in the command are collapsed (`a//b`, `a/./b` and `a/x/../b` read as
+  `a/b`), and after a `cd` into a git dir (`cd .git`, `cd repo/.git/hooks`), or with a `cwd` inside
+  one, every later relative word also reads as a path under that dir: `cd .git && echo x >> config`
+  is checked as `.git/config`, and the same holds for `hooks`, `objects`, `refs`, `packed-refs`,
+  `info/grafts` and `shallow`.
 - **Switching the guard off**: `disableAllHooks`, `req2spec_guard`, `claude plugin disable`,
   `uninstall` or `remove`.
 - **Gatekeeper files**:
@@ -652,7 +657,12 @@ lines. It does not stop:
   commands.
 - **Bulk git operations** (`git stash`, `git reset --hard`, `git clean -fdx`, `git checkout .`). These
   can restore or delete gatekeeper files without naming them. They can only roll the task back, never
-  mark a step approved: the gatekeeper re-runs the checks and compares fingerprints and signed tags.
+  mark a step approved: the gatekeeper re-runs the checks and compares fingerprints, and an
+  `approved` in `state.json` counts only with its signed tag. `start` (for every gate before the
+  step), `trace` (all three gates) and the status sync (gates 1 and 3) re-verify the tag through the
+  same code as `approve`, cached once per process; a failure reads `gate N not approved: <why>`
+  (`TR-STALE … gate N not approved: …` in `trace`). So a `state.json` rewritten through an
+  interpreter claims an approval but opens nothing.
 - **Settings outside the default locations.** With `CLAUDE_CONFIG_DIR` set, installed plugins live
   outside `.claude/plugins/`, so the self-protection rule does not cover them. A user can always
   disable the plugin; that is their decision, not the agent's.
@@ -788,7 +798,7 @@ The example ships the generated `00-requirements.md`, `06-verification.md` and t
 specification (`status: draft`), but no `state.json`, `journal.log`, `story-binding.md` or `facts/`.
 `tests/test_e2e.py` copies it into a signed repo (`gitutil.make_repo` with the `_account_home`
 seam), runs init, steps 0-8 with intake and assemble, checks that `summary` prints the
-`git tag -s` line, signs that tag and approves each gate, once per module; each test then works
+pinned `git -c gpg.format=ssh -c gpg.ssh.program=<ssh-keygen> tag -s` line, signs that tag and approves each gate, once per module; each test then works
 on its own copy of the walked project. It also checks that a PRD edit reopens every step and that removing `INV-1`
 from every story gives `TR-UNBOUND INV-1`.
 

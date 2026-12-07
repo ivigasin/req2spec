@@ -105,7 +105,7 @@ satisfiable on its own and unsatisfiable together with the invariant; add any co
      prints it as `Trusted key:`, before `Digest:`;
    - once per repository, a committed `.req2spec/allowed_signers`; the first commit that touches it
      must be signed by that trusted key;
-   - for the gate, the signed tag: the exact `git tag -s ...` command `summary` prints (SSH-signed
+   - for the gate, the signed tag: the exact `git -c gpg.format=ssh -c gpg.ssh.program=... tag -s ...` command `summary` prints (SSH-signed
      tags only), and then the approval itself, as described in the module's help topic
      (`bmod-req2spec/help/req2spec.md`).
 
