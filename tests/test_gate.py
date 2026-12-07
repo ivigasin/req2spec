@@ -52,7 +52,32 @@ def test_hand_edited_state_is_not_an_approval(gated):
     save_state(gated.task_dir, state)
     assert approval_problem(gated.repo, gated.task_dir, state, 1) == "no approval record"
     assert gated.cli("start", "4") == 1
-    assert "gate 1 not approved: no approval record" in gated.cli.err
+    assert "gate 1 not approved" in gated.cli.err
+
+
+def _demoted(gated, why):
+    assert gated.cli("status") == 0
+    assert load_state(gated.task_dir).steps[3].status is Status.VERIFIED
+    entry = [e for e in journal.read(gated.task_dir) if e["action"] == "invalidate"][-1]
+    assert (entry["actor"], entry["step"], entry["gate"], entry["reason"]) == ("gatekeeper", 3, 1, why)
+    assert gated.cli("approve", "1", "--said", "Approve") == 0, gated.cli.err
+    assert load_state(gated.task_dir).steps[3].status is Status.APPROVED
+
+
+def test_approved_without_snapshot_is_demoted_to_verified(gated):
+    state = load_state(gated.task_dir)
+    state.steps[3].status = Status.APPROVED
+    save_state(gated.task_dir, state)
+    _demoted(gated, "gate 1 approval lost: no approval record")
+
+
+def test_approved_with_wrong_digest_is_demoted_to_verified(gated):
+    approve(gated.repo, gated.task_dir, 1)
+    snap = _snapshot_file(gated.task_dir, 1)
+    data = json.loads(snap.read_text())
+    data["digest"] = "0" * 64
+    snap.write_text(json.dumps(data))
+    _demoted(gated, "gate 1 approval lost: files changed since approval")
 
 
 def test_changed_digest_is_stale(gated):
@@ -116,3 +141,12 @@ def test_registry_status_follows_gate_1(gated):
     assert gated.cli("status") == 0 and statuses() == {"final"}
     (gated.task_dir / "01-glossary.md").write_text("# Glossary\n\nChanged.\n")
     assert gated.cli("status") == 0 and statuses() == {"draft"}
+
+
+def test_legacy_approved_registry_is_rewritten_as_final(gated):
+    approve(gated.repo, gated.task_dir, 1)
+    f = gated.repo / "out" / "req2spec-registry" / "properties.yaml"
+    f.write_text(f.read_text().replace("status: final", "status: approved"))
+    assert "status: approved" in f.read_text()
+    assert gated.cli("status") == 0
+    assert "status: approved" not in f.read_text() and "status: final" in f.read_text()

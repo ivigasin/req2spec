@@ -132,8 +132,11 @@ Any other answer is a change request: the agent makes the change, runs `check`, 
 When you approve, the agent runs:
 
 ```sh
-uv run _bmad/req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment approve 1 --said "<your reply>"
+uv run _bmad/req2spec/scripts/req2spec.py --container out/initiative-shop/tickets/epic-order-payment approve 1 --said '<your reply>'
 ```
+
+The agent wraps your reply in single quotes and writes each `'` in it as `'\''`, so quotes, `$` and
+backticks reach the journal as you typed them.
 
 It prints `approved gate 1 (digest <12 hex>)` and writes the digest, your git `user.name` (or
 `architect` if none is set), the time and your words to `journal.log`.
@@ -142,8 +145,10 @@ An approval counts while the files it covered still match the digest saved in
 `.gate-N.snapshot.json`; `start`, `trace` and the status sync check this each time. A refusal reads
 `gate N not approved: <why>`, where why is `step <n> is <status>`, `no approval record` or
 `files changed since approval`. A changed file drops that step and every later one back to draft.
-After gate 3 the specification's frontmatter says `status: final`, and the registry's property
-statuses are `draft` or `final`. To reopen a step on purpose, run `rollback <step>`.
+The registry's property statuses (`draft` or `final`) follow gate 1, and the specification's
+frontmatter (`status: final`) follows gate 3. If state.json says a gate step is `approved` but the
+approval record is missing or does not match, the next command steps it back to `verified` and
+journals an `invalidate` entry; run `summary`, ask and `approve` again. To reopen a step on purpose, run `rollback <step>`.
 
 Projects that still have `.req2spec/allowed_signers` or `req2spec/...` gate tags from the signed
 version: both are ignored.
@@ -229,9 +234,10 @@ The second command is BMAD's own trace, installed by `bmad setup`. The example f
 
 req2spec's `trace` reads `tickets.toml` and the story files the way BMAD's `tickets.py` does. It
 fails with `TR-UNBOUND <id>` when no live story covers a property, `TR-NO-CONTEXT` when a binding
-story does not list the specification, and `TR-STALE` when the specification is not final, a
-gate is not approved (`gate N not approved: <why>`), or a step went stale. `trace` needs no keys or
-tags, so it works in CI and for teammates. It writes the binding table to
+story does not list the specification, and `TR-STALE` when step 8 is not approved, a
+gate's approval no longer matches the files (`gate N not approved: <why>`), or a step went stale.
+`trace` needs no keys or tags, so it works in CI and for teammates, provided `state.json` and the
+`.gate-*.snapshot.json` files are committed. It writes the binding table to
 `story-binding.md`. BMAD's own `trace` must be clean too; until the specification is a companion, BMAD's `status` lists it under
 `unadopted_runs`.
 

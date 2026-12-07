@@ -22,8 +22,8 @@ CLOSING_RULE = ("Never edit state.json, journal.log, 00-requirements.md, 06-veri
                 "folder. Never edit a PRD, a ticket, tickets.toml or a plan.")
 GATE_ASK = ('Present the summary, then HALT and ask: "Approve gate {g}?" Do not continue until '
             'the architect answers.')
-GATE_APPROVE = ('When the architect approves, run `{run} approve {g} --said "<the architect\'s '
-                'reply, word for word>"`. Any other answer is a change request: go back into '
+GATE_APPROVE = ('When the architect approves, run `{run} approve {g} --said \'<the architect\'s '
+                'reply, word for word; write each \' as \'\\\'\'>\'`. Any other answer is a change request: go back into '
                 'the step.')
 MEMBERS = ["req2spec", *(f"req2spec-step-{n}-{name}" for n, name in STEP_DIRS.items()), "req2spec-trace"]
 TEMPLATES = [
@@ -125,7 +125,7 @@ def test_orchestrator():
             "architect to reopen req2spec gate 2 to change them.") in text
     assert f"`{RUN} init`" in text and "req2spec-trace" in text
     for g in (1, 2, 3):
-        assert f'`{RUN} approve {g} --said "<the architect\'s reply, word for word>"`' in text
+        assert f"`{RUN} approve {g} --said '<the architect's reply, word for word; write each ' as '\\''>'`" in text
     assert "Approve gate" in text and "HALT" in text
     assert "after John, the PM (`bmad-agent-pm`)" in text  # the ordering that bmod.toml cannot carry
 

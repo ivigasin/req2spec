@@ -124,6 +124,7 @@ def _load(task_dir: Path, repo: Path) -> st.TaskState | None:
         return None
     state = st.load_state(task_dir)
     st.refresh_logged(repo, task_dir, state)
+    gate.demote_lost_approvals(repo, task_dir, state)
     st.save_state(task_dir, state)
     return state
 

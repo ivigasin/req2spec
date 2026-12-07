@@ -193,6 +193,25 @@ def approval_problem(repo: Path, task_dir: Path, state: st.TaskState, gate: int)
     return None if snap["digest"] == current else "files changed since approval"
 
 
+def demote_lost_approvals(repo: Path, task_dir: Path, state: st.TaskState) -> list[int]:
+    """Step back to `verified` every gate step that is `approved` without a valid approval record
+    (missing or corrupt snapshot, or a digest that no longer matches), so the orchestrator routes it
+    back to the gate. Journaled like a refresh invalidation. Returns the gates demoted."""
+    demoted = []
+    for g, n in sorted(GATES.items()):
+        if state.steps[n].status is not st.Status.APPROVED:
+            continue
+        why = approval_problem(repo, task_dir, state, g)
+        if why is None:
+            continue
+        state.steps[n].status = st.Status.VERIFIED
+        journal.append(task_dir, "gatekeeper", "invalidate", step=n, gate=g,
+                       fingerprint=state.steps[n].fingerprint, steps=[n],
+                       reason=f"gate {g} approval lost: {why}")
+        demoted.append(g)
+    return demoted
+
+
 # --- statuses --------------------------------------------------------------
 
 def _set_spec_meta(task_dir: Path, **changes: str) -> None:
@@ -217,7 +236,7 @@ def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> N
     want = "draft" if approval_problem(repo, task_dir, state, 1) else "final"
     reg = registry.load_registry(repo)
     mine = [p for p in reg.properties if p.task == task]
-    if mine and not all(p.status == want for p in mine):
+    if reg.migrated or (mine and not all(p.status == want for p in mine)):
         for p in mine:
             p.status = want
         registry.save_registry(repo, reg)

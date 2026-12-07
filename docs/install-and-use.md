@@ -9,7 +9,7 @@ There are two roles:
 - **You, the architect.** You answer the gap questions, read each gate summary, and
   approve each gate in the chat.
 - **The agent (Claude Code).** It writes the documents and runs the checks. It records an
-  approval only after you give it.
+  approval only after you give it (nothing technical enforces this; see the README).
 
 ## 1. Install the tools
 
@@ -103,7 +103,7 @@ new assumptions, each irreversible property next to a plain-language paraphrase,
 that were not formalized. Then it asks "Approve gate N?". Answer "Approve", or say what to change:
 the agent makes the change, runs the checks, and asks again.
 
-When you approve, the agent records it (`approve N --said "<your reply>"`). Gates 1, 2 and 3 work
+When you approve, the agent records it (`approve N --said '<your reply>'`; the agent single-quotes your words and writes each `'` as `'\''`). Gates 1, 2 and 3 work
 the same way. After gate 3 the specification's frontmatter says `status: final`.
 
 The approval holds until a file it covered changes (a PRD edit, a property, a model file). Then that
@@ -126,10 +126,11 @@ failures:
 
 - `TR-UNBOUND <id>`: no live story covers the property.
 - `TR-NO-CONTEXT`: a story covers a property but does not list the specification.
-- `TR-STALE`: the specification is not final, a gate is not approved, or something changed after a
-  gate.
+- `TR-STALE`: step 8 is not approved, a gate's approval no longer matches the files, or something
+  changed after a gate.
 
-`trace` needs no keys or tags, so it works in CI and on a teammate's machine.
+`trace` needs no keys or tags, so it works in CI and on a teammate's machine, provided `state.json`
+and the `.gate-*.snapshot.json` files are committed.
 
 ## 6. Try it first on the worked example
 
@@ -194,6 +195,6 @@ To see the pipeline react, add a requirement to the epic PRD and run `r2s status
 
 | Message | Cause and fix |
 |---|---|
-| `gate N not approved: ...` on `start` or `trace` | `step <n> is <status>`: that step is not finished yet, so finish it. `no approval record`: gate N was never approved, so approve it. `files changed since approval`: a file the gate covered changed, so check the step again and approve it again. |
+| `gate N not approved: ...` on `start` or `trace` | `step <n> is <status>`: that step is not finished yet, so finish it. `no approval record`: gate N has no approval on file (never approved, or the `.gate-N.snapshot.json` file is missing or not committed). The next command steps the gate back to `verified`, so show `summary`, ask, and approve it again. `files changed since approval`: a file the gate covered changed, so check the step again and approve it again. |
 | `req2spec: ...` refusal in Claude Code | the guard hook blocked the agent from writing a file only the gatekeeper writes, or from switching itself off. This is intended. |
 | Alloy or Soufflé not found | set `REQ2SPEC_ALLOY_JAR` / `REQ2SPEC_SOUFFLE`, or rerun `bmad setup req2spec`. |

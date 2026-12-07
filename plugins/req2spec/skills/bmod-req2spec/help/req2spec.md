@@ -61,7 +61,7 @@ The slug is the container folder name without its `program-`, `initiative-` or `
 
 1. The agent runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> summary <gate>` and shows it. It prints what changed, the new assumptions, the irreversible properties next to their paraphrases and the `Digest:`.
 2. The agent asks "Approve gate N?" and waits for the architect.
-3. When the architect approves, the agent runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> approve <gate> --said "<the architect's reply, word for word>"`. It prints `approved gate N (digest ...)`. Gate 3 also sets `status: final` in the specification. Any other answer is a change request: the agent goes back into the step.
+3. When the architect approves, the agent runs `uv run "{project-root}/_bmad/req2spec/scripts/req2spec.py" --container <container> approve <gate> --said '<the architect's reply, word for word; write each ' as '\''>'`. It prints `approved gate N (digest ...)`. Gate 3 also sets `status: final` in the specification. Any other answer is a change request: the agent goes back into the step.
 
 An approval holds while the files are unchanged; a change to a gated file makes the gate need approval again.
 

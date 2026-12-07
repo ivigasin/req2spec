@@ -56,6 +56,7 @@ class Property:
 class Registry:
     properties: list[Property] = field(default_factory=list)
     non_properties: list[dict] = field(default_factory=list)
+    migrated: bool = False   # a legacy `approved` status was read as `final`; not yet written back
 
 
 _PROP_KEYS = tuple(f.name for f in fields(Property))
@@ -72,10 +73,12 @@ def load_registry(repo: Path) -> Registry:
     data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
     props = [Property(**{k: v for k, v in raw.items() if k in _PROP_KEYS})
              for raw in data.get("properties") or []]
+    migrated = False
     for p in props:
         if p.status == "approved":   # registries written before 2026-12-07
             p.status = "final"
-    return Registry(props, [dict(x) for x in data.get("non_properties") or []])
+            migrated = True
+    return Registry(props, [dict(x) for x in data.get("non_properties") or []], migrated)
 
 
 def save_registry(repo: Path, reg: Registry) -> None:

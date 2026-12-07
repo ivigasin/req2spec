@@ -179,6 +179,29 @@ def test_tr_stale_when_gate_3_not_approved(gated3):
     assert f.code == "TR-STALE" and "step 8 is verified" in f.detail
 
 
+def _delete_snapshot(snap):
+    snap.unlink()
+
+
+def _corrupt_digest(snap):
+    data = json.loads(snap.read_text())
+    data["digest"] = "0" * 64
+    snap.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("break_it, detail", [
+    (_delete_snapshot, "gate 3 not approved: no approval record"),
+    (_corrupt_digest, "gate 3 not approved: files changed since approval"),
+])
+def test_tr_stale_when_gate_3_record_is_broken(traced, break_it, detail):
+    from r2s.gate import _snapshot_file
+    break_it(_snapshot_file(traced.task_dir, 3))
+    before = (traced.task_dir / "state.json").read_bytes()
+    (f,) = trace(traced.repo, traced.task_dir)
+    assert f == Finding("TR-STALE", "epic-order-payment", detail)
+    assert (traced.task_dir / "state.json").read_bytes() == before      # trace reads a copy
+
+
 def test_tr_no_tickets(traced):
     shutil.rmtree(traced.tickets)
     assert [f.code for f in trace(traced.repo, traced.task_dir)] == ["TR-NO-TICKETS"]
