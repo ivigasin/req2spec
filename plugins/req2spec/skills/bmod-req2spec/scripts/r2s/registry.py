@@ -72,6 +72,9 @@ def load_registry(repo: Path) -> Registry:
     data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
     props = [Property(**{k: v for k, v in raw.items() if k in _PROP_KEYS})
              for raw in data.get("properties") or []]
+    for p in props:
+        if p.status == "approved":   # registries written before 2026-12-07
+            p.status = "final"
     return Registry(props, [dict(x) for x in data.get("non_properties") or []])
 
 

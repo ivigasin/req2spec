@@ -212,8 +212,9 @@ def _set_spec_meta(task_dir: Path, **changes: str) -> None:
 
 
 def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> None:
-    """Registry property status follows gate 1; the specification's `status` follows gate 3."""
-    want = "draft" if approval_problem(repo, task_dir, state, 1) else "approved"
+    """Registry property status (`final` / `draft`) follows gate 1; the specification's `status`
+    (`final` / `draft`) follows gate 3, and `updated` is set only when it becomes `final`."""
+    want = "draft" if approval_problem(repo, task_dir, state, 1) else "final"
     reg = registry.load_registry(repo)
     mine = [p for p in reg.properties if p.task == task]
     if mine and not all(p.status == want for p in mine):
@@ -222,5 +223,15 @@ def sync_status(repo: Path, task: str, state: st.TaskState, task_dir: Path) -> N
         registry.save_registry(repo, reg)
     if approval_problem(repo, task_dir, state, 3):
         _set_spec_meta(task_dir, status="draft")
-    else:
-        _set_spec_meta(task_dir, status="approved", updated=date.today().isoformat())
+    elif _spec_status(task_dir) != "final":
+        _set_spec_meta(task_dir, status="final", updated=date.today().isoformat())
+
+
+def _spec_status(task_dir: Path) -> str | None:
+    f = paths.spec_path(task_dir)
+    if not f.is_file():
+        return None
+    try:
+        return fm.split(f.read_text(encoding="utf-8"))[0].get("status")
+    except ValueError:
+        return None

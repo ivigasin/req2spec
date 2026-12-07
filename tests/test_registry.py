@@ -86,3 +86,12 @@ def test_fixture_statement(reg_repo):
 def test_ids():
     assert base_id("E01-REQ-03.2") == "E01-REQ-03" and base_id("INV-1") == "INV-1"
     assert alloy_name("E01-REQ-03.2") == "E01_REQ_03_2" and alloy_name("INV-1") == "INV_1"
+
+
+def test_approved_status_loads_as_final(project):
+    root = project[0]
+    reg_dir = root / "out" / "req2spec-registry"
+    reg_dir.mkdir(parents=True)
+    (reg_dir / "properties.yaml").write_text(
+        "properties:\n- id: INV-1\n  task: epic-x\n  statement: s\n  status: approved\n")
+    assert load_registry(root).properties[0].status == "final"

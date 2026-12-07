@@ -95,7 +95,7 @@ def test_full_pipeline(run):
     assert state.steps[8].status is Status.APPROVED
     assert [state.steps[n].status for n in (3, 4)] == [Status.APPROVED, Status.APPROVED]
     meta, body = fm.split((run.task_dir / "formal-spec-order-payment.md").read_text())
-    assert meta["status"] == "approved" and all(h in body for h in SPEC_HEADINGS)
+    assert meta["status"] == "final" and all(h in body for h in SPEC_HEADINGS)
     assert not (run.task_dir / "story-binding.md").exists()
     assert run("trace") == 0, run.out
     assert run.out.strip() == "trace clean: 5 properties, 2 stories"
@@ -111,7 +111,7 @@ def test_example_shows_what_the_brief_promises(run):
     assert props["INV-1"]["irreversible"] and props["INV-1"]["concurrent"]
     assert props["INV-2"]["formal_lang"] == "z3" and "Int" in (
         run.root / "out" / "req2spec-registry" / "declarations.smt2").read_text()
-    assert all(p["status"] == "approved" for p in props.values())
+    assert all(p["status"] == "final" for p in props.values())
     assert run("check", "4") == 0
     assert "variant A: cross-cutting E01-REQ-04" in run.out
     assert "variant B: cross-cutting none" in run.out
@@ -150,3 +150,11 @@ def test_unbound_invariant_fails_trace(run):
     toml.write_text(edited)
     assert run("trace") == 1
     assert run.out.splitlines()[0].startswith("TR-UNBOUND INV-1"), run.out
+
+
+def test_bmad_trace_clean_on_walked_example(run):
+    import subprocess
+    tickets = ROOT / "vendor" / "bmad-method" / "skills" / "method" / "bmod-method" / "scripts" / "tickets.py"
+    p = subprocess.run(["uv", "run", str(tickets), "--project-root", str(run.root), "trace", C],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr

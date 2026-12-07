@@ -187,15 +187,15 @@ def test_cli_assemble(task_repo, capsys):
     assert capsys.readouterr().err.startswith("S8-PARTS")
 
 
-def test_approve_3_writes_status_and_stays_approved(gated3):
+def test_approve_3_writes_final_and_stays_final(gated3):
     approve(gated3.repo, gated3.task_dir, 3)
     meta, _ = fm.split(spec_path(gated3.task_dir).read_text())
-    assert meta["status"] == "approved" and meta["updated"] == date.today().isoformat()
+    assert meta["status"] == "final" and meta["updated"] == date.today().isoformat()
     state = load_state(gated3.task_dir)
     assert state.steps[8].status is Status.APPROVED
     assert refresh(gated3.repo, gated3.task_dir, state) == []
     assert gated3.cli("status") == 0
-    assert fm.split(spec_path(gated3.task_dir).read_text())[0]["status"] == "approved"
+    assert fm.split(spec_path(gated3.task_dir).read_text())[0]["status"] == "final"
 
 
 def test_rollback_sets_status_draft(gated3):
@@ -226,7 +226,7 @@ def test_sync_status_writes_only_on_change(gated3, monkeypatch):
     gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # already draft: no write
     assert f.read_bytes() == before and f not in writes
     approve(gated3.repo, gated3.task_dir, 3)                            # approval: one write
-    assert fm.split(f.read_text())[0]["status"] == "approved" and writes.count(f) == 1
+    assert fm.split(f.read_text())[0]["status"] == "final" and writes.count(f) == 1
     state = load_state(gated3.task_dir)
     gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # identical: no write
     assert writes.count(f) == 1
@@ -270,3 +270,12 @@ def test_trace_facts_do_not_touch_a_variant_named_trace(task_repo):
     assert (trace / "source.facts").is_file()
     write_trace_facts(repo, task_dir)
     assert (vdir / "owns.facts").is_file()
+
+
+def test_updated_set_only_when_becoming_final(gated3, monkeypatch):
+    approve(gated3.repo, gated3.task_dir, 3)
+    f = spec_path(gated3.task_dir)
+    meta = fm.split(f.read_text())[0]
+    f.write_text(fm.join({**meta, "updated": "2000-01-01"}, fm.split(f.read_text())[1]))
+    assert gated3.cli("status") == 0
+    assert fm.split(f.read_text())[0]["updated"] == "2000-01-01"   # already final: untouched

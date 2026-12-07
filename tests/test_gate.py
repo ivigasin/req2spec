@@ -113,6 +113,6 @@ def test_registry_status_follows_gate_1(gated):
         return {p.status for p in registry.load_registry(gated.repo).properties if p.task == gated.task}
     assert gated.cli("status") == 0 and statuses() == {"draft"}
     approve(gated.repo, gated.task_dir, 1)
-    assert gated.cli("status") == 0 and statuses() == {"approved"}
+    assert gated.cli("status") == 0 and statuses() == {"final"}
     (gated.task_dir / "01-glossary.md").write_text("# Glossary\n\nChanged.\n")
     assert gated.cli("status") == 0 and statuses() == {"draft"}
