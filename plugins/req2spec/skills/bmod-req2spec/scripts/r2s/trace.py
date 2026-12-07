@@ -350,14 +350,9 @@ def _stale(repo: Path, task_dir: Path) -> Finding | None:
     status = state.steps[8].status
     if status is not st.Status.APPROVED:
         return Finding("TR-STALE", task, f"step 8 is {status.value}")
-    for g in sorted(gate.GATES):  # an `approved` in state.json counts only with its signed tag
-        n = gate.GATES[g]
-        if state.steps[n].status is not st.Status.APPROVED:
-            return Finding("TR-STALE", task, f"gate {g} not approved: step {n} is {state.steps[n].status.value}")
-        verdict, why = gate.approval_check(repo, task_dir, task, g)
-        if verdict == gate.UNVERIFIABLE:
-            return Finding("TR-STALE", task, f"gate {g} " + gate.UNVERIFIABLE_NOTE.format(why=why))
-        if verdict == gate.REFUSED:
+    for g in sorted(gate.GATES):
+        why = gate.approval_problem(repo, task_dir, state, g)
+        if why:
             return Finding("TR-STALE", task, f"gate {g} not approved: {why}")
     return None
 

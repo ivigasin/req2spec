@@ -136,7 +136,7 @@ def gated_registry():
 
 @pytest.fixture
 def gated(tmp_path, monkeypatch, capsys, passing, gated_registry):
-    """A signed git repo that is also the project root, with steps 0-3 verified through the CLI."""
+    """A git repo that is also the project root, with steps 0-3 verified through the CLI."""
     import types
 
     import gitutil
@@ -168,27 +168,21 @@ def gated(tmp_path, monkeypatch, capsys, passing, gated_registry):
 
 @pytest.fixture
 def gated3(gated):
-    """`gated` carried through steps 0-8 verified (fake passing checks) with gates 1 and 2 approved,
-    a specification file written by hand and a signed gate-3 tag present (not yet approved)."""
+    """`gated` carried through steps 0-8 verified (fake passing checks) with gates 1 and 2 approved
+    and a specification file written by hand (gate 3 not yet approved)."""
     from r2s import fm, paths
-    from r2s.gate import approve, gate_digest, tag_message, tag_name
+    from r2s.gate import approve
 
-    repo, task_dir, git, cli, task = gated.repo, gated.task_dir, gated.git, gated.cli, gated.task
-
-    def tag(g):
-        d = gate_digest(repo, task_dir, g)
-        git.sign_tag(tag_name(task, g, d), tag_message(g, d), key="architect")
+    repo, task_dir, cli, task = gated.repo, gated.task_dir, gated.cli, gated.task
 
     def verify(n):
         assert cli("start", str(n)) == 0, cli.err
         assert cli("check", str(n)) == 0, cli.err
 
-    tag(1)
     approve(repo, task_dir, 1)
     cli.write("04-boundaries.md", "# Boundaries\n")
     cli.write("boundaries.yaml", "chosen: A\n")
     verify(4)
-    tag(2)
     approve(repo, task_dir, 2)
     cli.write("05-automata.md", "# State machines\n")
     cli.write("model/order.als", "sig Order {}\n")
@@ -203,7 +197,6 @@ def gated3(gated):
                        "status": "draft", "sources": sources, "created": "2026-12-06",
                        "updated": "2026-12-06"}, "## 1. Task and scope\n\nScope.\n"))
     verify(8)
-    tag(3)
     return gated
 
 

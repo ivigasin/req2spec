@@ -1,8 +1,6 @@
 """End to end: the worked example in examples/order-payment through all nine steps and three gates,
-with the real tools (Alloy, Souffle, Z3) and real SSH-signed tags, then the story trace.
-
-The walk runs once per module, in a signed repo with a fake account home; each test gets its own
-copy of the walked project."""
+with the real tools (Alloy, Souffle, Z3), approved in chat as BMAD does, then the story trace.
+The walk runs once per module; each test gets its own copy of the walked project."""
 import contextlib
 import io
 import json
@@ -14,10 +12,10 @@ import pytest
 
 import gitutil
 from conftest import ROOT
-from r2s import fm
+from r2s import fm, journal
 from r2s.assemble import SPEC_HEADINGS
 from r2s.cli import main
-from r2s.gate import _ssh_keygen, gate_digest, tag_command, tag_message, tag_name
+from r2s.gate import gate_digest
 from r2s.state import STEPS, Status, load_state
 
 pytestmark = pytest.mark.tool
@@ -46,8 +44,8 @@ class Runner:
         return code
 
 
-def walk_all_gates(run: Runner, git) -> None:
-    """init, then steps 0-8 with intake and assemble, approving each gate through a signed tag."""
+def walk_all_gates(run: Runner) -> None:
+    """init, then steps 0-8 with intake and assemble, approving each gate as the architect does."""
     assert run("init") == 0, run.err                  # the example ships without state.json
     for n in range(9):
         assert run("start", str(n)) == 0, (n, run.err)
@@ -61,36 +59,31 @@ def walk_all_gates(run: Runner, git) -> None:
             if n < 8:
                 assert run("start", str(n + 1)) == 1   # blocked by the gate
                 assert f"gate {gate} not approved" in run.err
-            d = gate_digest(run.root, run.task_dir, gate)
-            name, msg = tag_name(TASK, gate, d), tag_message(gate, d)
             assert run("summary", str(gate)) == 0, run.err
-            assert tag_command(_ssh_keygen(), name, msg) in run.out.splitlines()   # what the architect types
-            assert tag_command(_ssh_keygen(), name, msg).startswith(
-                "git -c gpg.format=ssh -c gpg.ssh.program=/")
-            git.sign_tag(name, msg)
-            assert run("approve", str(gate)) == 0, run.err
-            assert run.out.strip() == "approved by architect"
+            assert 'To approve, answer "Approve" when the agent asks.' in run.out
+            d = gate_digest(run.root, run.task_dir, gate)
+            assert run("approve", str(gate), "--said", "Approve") == 0, run.err
+            assert run.out.strip() == f"approved gate {gate} (digest {d[:12]})"
 
 
 @pytest.fixture(scope="module")
 def walked(tmp_path_factory):
-    """The example walked through every gate once; yields (project root, git home)."""
+    """The example walked through every gate once; yields (project root, global git config)."""
     base = tmp_path_factory.mktemp("e2e")
     with pytest.MonkeyPatch.context() as mp:
-        git = gitutil.make_repo(base, mp)          # trusted key in a fake account home
+        git = gitutil.make_repo(base, mp)
         copy_example(git.root)
         git.commit_all("example")
-        walk_all_gates(Runner(git.root), git)
-        yield git.root, git.home
+        walk_all_gates(Runner(git.root))
+        yield git.root, git.global_config
 
 
 @pytest.fixture
 def run(walked, tmp_path, monkeypatch):
-    """A fresh copy of the walked project (git history and tags included)."""
-    root, home = walked
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home.parent / "gitconfig-global"))
+    """A fresh copy of the walked project (git history included)."""
+    root, global_config = walked
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setattr("r2s.gate._account_home", lambda: home)
     copy = tmp_path / "proj"
     shutil.copytree(root, copy, symlinks=True)
     return Runner(copy)
@@ -98,6 +91,7 @@ def run(walked, tmp_path, monkeypatch):
 
 def test_full_pipeline(run):
     state = load_state(run.task_dir)
+    assert [e["said"] for e in journal.read(run.task_dir) if e["action"] == "approve"] == ["Approve"] * 3
     assert state.steps[8].status is Status.APPROVED
     assert [state.steps[n].status for n in (3, 4)] == [Status.APPROVED, Status.APPROVED]
     meta, body = fm.split((run.task_dir / "formal-spec-order-payment.md").read_text())

@@ -225,9 +225,9 @@ def test_sync_status_writes_only_on_change(gated3, monkeypatch):
     before = f.read_bytes()
     gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # already draft: no write
     assert f.read_bytes() == before and f not in writes
-    state.steps[8].status = Status.APPROVED
-    gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # state changed: one write
+    approve(gated3.repo, gated3.task_dir, 3)                            # approval: one write
     assert fm.split(f.read_text())[0]["status"] == "approved" and writes.count(f) == 1
+    state = load_state(gated3.task_dir)
     gate.sync_status(gated3.repo, state.task, state, gated3.task_dir)   # identical: no write
     assert writes.count(f) == 1
 

@@ -65,8 +65,10 @@ def _build_parser() -> argparse.ArgumentParser:
                                          help="print the findings as a JSON list")
     for name in ("start", "check", "rollback"):
         sub.add_parser(name).add_argument("n", type=_step)
-    for name in ("summary", "approve"):
-        sub.add_parser(name).add_argument("gate", type=_gate)
+    sub.add_parser("summary").add_argument("gate", type=_gate)
+    ap = sub.add_parser("approve")
+    ap.add_argument("gate", type=_gate)
+    ap.add_argument("--said", help="the architect's reply, word for word")
     return p
 
 
@@ -151,7 +153,7 @@ def _start(repo: Path, task_dir: Path, state: st.TaskState, n: int) -> int:
         _err(f"step {n} is {current.value}; use rollback {n}")
         return 1
     ok, reason = st.can_start(
-        state, n, lambda g: gate.approval_problem(repo, task_dir, state.task, g))
+        state, n, lambda g: gate.approval_problem(repo, task_dir, state, g))
     if not ok:
         _err(reason)
         return 1
@@ -266,7 +268,6 @@ def main(argv: list[str] | None = None) -> int:
         _err(str(e))
         return 2
     paths.export_tool_env(repo)
-    gate.clear_cache()
     task_dir = paths.run_dir(container)
     if args.command == "init":
         return _init(repo, container, task_dir)
@@ -315,12 +316,12 @@ def _dispatch(args, repo: Path, task_dir: Path, state: st.TaskState) -> int:
         return 0
     if args.command == "approve":
         try:
-            principal = gate.approve(repo, task_dir, args.gate)
+            digest = gate.approve(repo, task_dir, args.gate, args.said)
         except (GateError, ToolError) as e:  # gate.approve has journaled the refusal
             _err(str(e))
             return 1 if isinstance(e, GateError) else 2
         state.steps.update(st.load_state(task_dir).steps)
-        print(f"approved by {principal}")
+        print(f"approved gate {args.gate} (digest {digest[:12]})")
         return 0
     st.invalidate_from(state, args.n)
     st.save_state(task_dir, state)

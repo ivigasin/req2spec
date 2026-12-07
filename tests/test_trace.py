@@ -10,7 +10,7 @@ from r2s import paths
 from r2s.gate import approve
 from r2s.trace import Finding, TicketsError, load_stories, trace
 
-# `traced` builds on `gated3`: git signing and ssh-keygen
+# `traced` builds on `gated3`.
 pytestmark = pytest.mark.tool
 
 SPEC_REL = "out/initiative-shop/tickets/epic-order-payment/formal-spec-order-payment/formal-spec-order-payment.md"
@@ -34,7 +34,7 @@ def gated_registry(tmp_path, registry_edit):
 
 @pytest.fixture
 def traced(gated3):
-    """`gated3` with gate 3 approved through its signed tag and the shop epic's tickets/ copied in."""
+    """`gated3` with gate 3 approved and the shop epic's tickets/ copied in."""
     shutil.copytree(SHOP / SHOP_CONTAINER / "tickets", gated3.container / "tickets")
     approve(gated3.repo, gated3.task_dir, 3)
     gated3.tickets = gated3.container / "tickets"

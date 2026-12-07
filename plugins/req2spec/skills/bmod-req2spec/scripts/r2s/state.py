@@ -76,9 +76,9 @@ def save_state(task_dir: Path, state: TaskState) -> None:
 
 def can_start(state: TaskState, step_id: int,
               gate_problem: Callable[[int], str | None] | None = None) -> tuple[bool, str]:
-    """Rule 1 of design spec section 10. With `gate_problem` (gate -> why its signed approval does
-    not verify, or None), every gate before `step_id` is re-verified: an `approved` in state.json
-    alone never opens a gate."""
+    """Rule 1 of design spec section 10. With `gate_problem` (gate -> why it is not approved for
+    the files as they are now, or None), every gate before `step_id` is checked again: an
+    `approved` in state.json alone never opens a gate."""
     if step_id not in {s.id for s in STEPS}:
         return False, f"unknown step {step_id}"
     if step_id == 0:
